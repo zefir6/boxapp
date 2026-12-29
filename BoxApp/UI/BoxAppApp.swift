@@ -1,0 +1,44 @@
+import SwiftUI
+
+@main
+struct BoxAppApp: App {
+    @State private var store = AppStore(settings: AppSettings())
+    @Environment(\.scenePhase) private var phase
+
+    var body: some Scene {
+        WindowGroup {
+            RootView()
+                .environment(store)
+                .onChange(of: phase, initial: true) { _, phase in
+                    if phase == .active { store.resume() }
+                }
+        }
+    }
+}
+
+enum AppTab: Hashable { case capture, inbox, browse, settings }
+
+struct RootView: View {
+    @Environment(AppStore.self) private var store
+    @State private var tab = AppTab.capture
+
+    var body: some View {
+        if store.settings.isConnected {
+            TabView(selection: $tab) {
+                SwiftUI.Tab("Capture", systemImage: "camera.fill", value: AppTab.capture) {
+                    CaptureView(isActive: tab == .capture) { tab = .inbox }
+                }
+                SwiftUI.Tab("Inbox", systemImage: "tray.full.fill", value: AppTab.inbox) { InboxView() }
+                    .badge(store.state.drafts.count)
+                SwiftUI.Tab("Browse", systemImage: "shippingbox.fill", value: AppTab.browse) {
+                    BrowseView { tab = .capture }
+                }
+                SwiftUI.Tab("Settings", systemImage: "gearshape.fill", value: AppTab.settings) {
+                    NavigationStack { SettingsView() }
+                }
+            }
+        } else {
+            NavigationStack { SettingsView() }
+        }
+    }
+}

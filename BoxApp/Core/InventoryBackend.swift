@@ -1,0 +1,45 @@
+import Foundation
+
+/// Everything the app needs from an inventory server. To support another app, implement this
+/// protocol and add a case to `BackendKind`; no other code knows about Homebox.
+protocol InventoryBackend: Sendable {
+    /// Checks URL and credentials. Returns a short description such as "Homebox v0.27.1".
+    func verify() async throws -> String
+
+    func places() async throws -> [Place]
+    func createPlace(name: String, parentID: String?) async throws -> Place
+
+    func tags() async throws -> [Tag]
+    func createTag(name: String) async throws -> Tag
+
+    func createItem(_ item: NewItem) async throws -> String
+    /// Finds an item whose creation may have succeeded although the response was lost.
+    func findItem(name: String, placeID: String, createdAfter: Date, excluding: Set<String>) async throws -> String?
+
+    /// Names of photos already stored for an item, used to resume uploads.
+    func photoNames(itemID: String) async throws -> Set<String>
+    func uploadPhoto(_ jpeg: Data, name: String, itemID: String, primary: Bool) async throws
+
+    /// `page` starts at 1.
+    func items(query: String, placeID: String?, page: Int) async throws -> ItemPage
+    func itemDetail(id: String) async throws -> RemoteItemDetail
+    func photo(itemID: String, photoID: String) async throws -> Data
+    func webURL(itemID: String) -> URL?
+}
+
+enum BackendKind: String, CaseIterable, Identifiable, Codable, Sendable {
+    case homebox
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .homebox: "Homebox"
+        }
+    }
+
+    func make(url: URL, token: String) -> any InventoryBackend {
+        switch self {
+        case .homebox: HomeboxBackend(baseURL: url, token: token)
+        }
+    }
+}

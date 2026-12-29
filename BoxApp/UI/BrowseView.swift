@@ -1,0 +1,133 @@
+import SwiftUI
+
+/// What is already on the server: containers, their contents, and search.
+struct BrowseView: View {
+    @Environment(AppStore.self) private var store
+    let startCapture: () -> Void
+    @State private var search = ""
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if search.trimmed.isEmpty { PlaceContents(placeID: nil, startCapture: startCapture) }
+                else { List { ItemRows(query: search.trimmed, placeID: nil).id(search.trimmed) } }
+            }
+            .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search all items")
+            .navigationDestination(for: Place.self) { PlaceContents(placeID: $0.id, startCapture: startCapture) }
+            .navigationDestination(for: RemoteItem.self) { ItemDetailView(item: $0) }
+        }
+    }
+}
+
+private struct PlaceContents: View {
+    @Environment(AppStore.self) private var store
+    let placeID: String?
+    let startCapture: () -> Void
+    @State private var creating: NewPlace?
+    @State private var refresh = 0
+
+    var body: some View {
+        List {
+            Section(placeID == nil ? "" : "Containers") {
+                ForEach(store.children(of: placeID)) { place in
+                    NavigationLink(value: place) { Label(place.name, systemImage: "shippingbox") }
+                }
+                Button("New container", systemImage: "plus") { creating = NewPlace(name: "", parentID: placeID.map(store.resolve)) }
+            }
+            if let place = store.place(placeID), !place.isLocal {
+                Section("Items") { ItemRows(query: "", placeID: place.id).id(refresh) }
+            }
+        }
+        .navigationTitle(store.place(placeID)?.name ?? "Browse")
+        .refreshable { await store.sync(); refresh += 1 }
+        .toolbar {
+            if let place = store.place(placeID) {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Add items here", systemImage: "camera") { store.selectPlace(place.id); startCapture() }
+                }
+            }
+        }
+        .sheet(item: $creating) { NewPlaceSheet(new: $0) }
+    }
+}
+
+/// Paged list of server items.
+private struct ItemRows: View {
+    @Environment(AppStore.self) private var store
+    let query: String
+    let placeID: String?
+    @State private var items: [RemoteItem] = []
+    @State private var page = 0
+    @State private var hasMore = true
+    @State private var error: String?
+
+    var body: some View {
+        ForEach(items) { item in
+            NavigationLink(value: item) {
+                HStack(spacing: 12) {
+                    RemotePhoto(itemID: item.id, photoID: item.imageID)
+                    VStack(alignment: .leading) {
+                        Text(item.quantity > 1 ? "\(item.quantity) × \(item.name)" : item.name)
+                        if placeID == nil, let place = item.placeName { Text(place).font(.caption).foregroundStyle(.secondary) }
+                    }
+                }
+            }
+        }
+        if let error {
+            Text(error).font(.footnote).foregroundStyle(.orange)
+        } else if hasMore {
+            ProgressView().frame(maxWidth: .infinity).task(id: page) { await loadNext() }
+        } else if items.isEmpty {
+            Text("No items").foregroundStyle(.secondary)
+        }
+    }
+
+    private func loadNext() async {
+        guard let backend = store.settings.backend else { return }
+        do {
+            if !query.isEmpty { try await Task.sleep(for: .milliseconds(300)) } // wait until typing pauses
+            let result = try await backend.items(query: query, placeID: placeID, page: page + 1)
+            let known = Set(items.map(\.id))
+            items += result.items.filter { !known.contains($0.id) }
+            hasMore = !result.items.isEmpty && items.count < result.total
+            page += 1
+        } catch where error.isCancelled {
+        } catch { self.error = error.localizedDescription }
+    }
+}
+
+private struct ItemDetailView: View {
+    @Environment(AppStore.self) private var store
+    let item: RemoteItem
+    @State private var detail: RemoteItemDetail?
+    @State private var error: String?
+
+    var body: some View {
+        List {
+            if let detail, !detail.photoIDs.isEmpty {
+                ScrollView(.horizontal) {
+                    HStack { ForEach(detail.photoIDs, id: \.self) { RemotePhoto(itemID: item.id, photoID: $0, size: 240) } }
+                }
+                .scrollIndicators(.hidden)
+            }
+            let shown = detail?.item ?? item
+            Section {
+                if !shown.description.isEmpty { Text(shown.description) }
+                LabeledContent("Quantity", value: "\(shown.quantity)")
+                if let place = shown.placeName { LabeledContent("Container", value: place) }
+                if !shown.tagNames.isEmpty { LabeledContent("Categories", value: shown.tagNames.joined(separator: ", ")) }
+                if let detail, !detail.manufacturer.isEmpty { LabeledContent("Manufacturer", value: detail.manufacturer) }
+                if let detail, !detail.modelNumber.isEmpty { LabeledContent("Model", value: detail.modelNumber) }
+            }
+            if let error { Text(error).font(.footnote).foregroundStyle(.orange) }
+            if let url = store.settings.backend?.webURL(itemID: item.id) {
+                Link("Edit in \(store.settings.backendKind.title)", destination: url)
+            }
+        }
+        .navigationTitle(item.name).navigationBarTitleDisplayMode(.inline)
+        .task {
+            do { detail = try await store.settings.backend?.itemDetail(id: item.id) }
+            catch where error.isCancelled {} catch { self.error = error.localizedDescription }
+        }
+    }
+}

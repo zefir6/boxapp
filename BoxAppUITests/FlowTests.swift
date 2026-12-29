@@ -1,0 +1,75 @@
+import XCTest
+
+/// Photo -> AI suggestion -> review -> server, using the disposable servers from scripts/test.sh.
+final class FlowTests: XCTestCase {
+    @MainActor
+    func testCaptureReviewSave() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let url = env["TEST_HOMEBOX_URL"], let key = env["TEST_HOMEBOX_API"], let ai = env["TEST_AI_URL"] else {
+            throw XCTSkip("Run through scripts/test.sh")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment = ["HOMEBOX_URL": url, "HOMEBOX_API": key, "ANTHROPIC_API_KEY": "test", "AI_BASE_URL": ai]
+        app.launch()
+
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let allow = springboard.buttons["Allow"]
+        if allow.waitForExistence(timeout: 4) { allow.tap() }
+
+        // Create a container on the fly and make it current.
+        let boxName = "Box \(Int.random(in: 1000...9999))"
+        app.buttons["placeButton"].tap()
+        XCTAssertTrue(element(app, "Garage").waitForExistence(timeout: 10))
+        shot("1-containers")
+        app.buttons["New container"].tap()
+        let name = app.textFields["newPlaceName"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.tap(); name.typeText(boxName)
+        app.buttons["Create"].tap()
+        XCTAssertTrue(app.buttons["shutter"].waitForExistence(timeout: 5))
+
+        app.buttons["shutter"].tap()
+        XCTAssertTrue(app.buttons["finishItem"].waitForExistence(timeout: 5))
+        shot("2-capture")
+        app.buttons["finishItem"].tap()
+
+        app.tabBars.buttons["Inbox"].tap()
+        let item = element(app, "2 × Test hammer")
+        XCTAssertTrue(item.waitForExistence(timeout: 15))
+        shot("3-inbox")
+        item.tap()
+        XCTAssertTrue(app.textFields["draftName"].waitForExistence(timeout: 5) || app.textViews["draftName"].exists)
+        shot("4-editor")
+        app.buttons["Close"].tap()
+        app.buttons["saveAll"].tap()
+        XCTAssertTrue(app.staticTexts["All done"].waitForExistence(timeout: 15))
+
+        app.tabBars.buttons["Browse"].tap()
+        let search = app.searchFields.firstMatch
+        search.tap(); search.typeText("Test hammer")
+        let found = element(app, "2 × Test hammer")
+        XCTAssertTrue(found.waitForExistence(timeout: 10))
+        shot("5-search")
+        found.tap()
+        XCTAssertTrue(element(app, "Edit in Homebox").waitForExistence(timeout: 10))
+        sleep(1)
+        shot("6-detail")
+        app.tabBars.buttons["Settings"].tap()
+        shot("7-settings")
+    }
+
+    /// List rows surface as buttons with a combined label, so match on label rather than type.
+    @MainActor
+    private func element(_ app: XCUIApplication, _ text: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", text)).firstMatch
+    }
+
+    @MainActor
+    private func shot(_ name: String) {
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+}

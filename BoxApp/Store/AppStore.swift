@@ -1,0 +1,475 @@
+import Foundation
+import Network
+import Observation
+import UIKit
+
+/// App state: the place tree, drafts and their journey photo -> AI -> review -> server.
+/// Everything is persisted, so capturing works offline and survives restarts.
+@MainActor @Observable
+final class AppStore {
+    struct State: Codable {
+        var places: [Place] = []
+        var pendingPlaces: [Place] = []
+        var tags: [Tag] = []
+        var drafts: [Draft] = []
+        var captured: [String] = []
+        var currentPlaceID: String?
+        var recentPlaceIDs: [String] = []
+        var createdItemIDs: [String] = []
+        var lastSync: Date?
+    }
+
+    let settings: AppSettings
+    let photos: PhotoStore
+    private(set) var state = State() { didSet { persist() } }
+    private(set) var isSyncing = false
+    private(set) var uploadingID: UUID?
+    private(set) var syncError: String?
+
+    private let stateURL: URL
+    private var syncRequested = false
+    private var recognizing: Set<UUID> = []
+    /// Local container ids replaced by server ids in this session, for views still holding the old one.
+    private var resolvedIDs: [String: String] = [:]
+    private var monitor: NWPathMonitor?
+
+    init(settings: AppSettings, directory: URL = .applicationSupportDirectory.appending(path: "BoxApp")) {
+        self.settings = settings
+        photos = PhotoStore(directory: directory.appending(path: "photos"))
+        stateURL = directory.appending(path: "state.json")
+        if let data = try? Data(contentsOf: stateURL) {
+            if let saved = try? JSONDecoder().decode(State.self, from: data) {
+                state = saved
+            } else {
+                // Keep an unreadable file (and its photos) instead of overwriting unsaved items.
+                try? FileManager.default.moveItem(at: stateURL, to: directory.appending(path: "state-\(Int(Date().timeIntervalSince1970)).json"))
+                return
+            }
+        }
+        photos.deleteAll(except: usedPhotos)
+    }
+
+    private func persist() {
+        do { try JSONEncoder().encode(state).write(to: stateURL, options: .atomic) } catch {
+            syncError = "Could not save on this device: \(error.localizedDescription)"
+        }
+    }
+
+    /// Call when the app comes to the foreground.
+    func resume() {
+        if monitor == nil {
+            let monitor = NWPathMonitor()
+            monitor.pathUpdateHandler = { [weak self] path in
+                guard path.status == .satisfied else { return }
+                Task { @MainActor in self?.kick() }
+            }
+            monitor.start(queue: .global(qos: .utility))
+            self.monitor = monitor
+        }
+        kick()
+    }
+
+    private func kick() {
+        recognizeWaiting()
+        Task { await sync() }
+    }
+
+    // MARK: Places
+
+    var places: [Place] { state.places + state.pendingPlaces }
+
+    func resolve(_ id: String) -> String { resolvedIDs[id] ?? id }
+
+    func place(_ id: String?) -> Place? {
+        guard let id = id.map(resolve) else { return nil }
+        return places.first { $0.id == id }
+    }
+
+    var currentPlace: Place? { place(state.currentPlaceID) }
+
+    func children(of id: String?) -> [Place] {
+        let id = id.map(resolve)
+        return places.filter { $0.parentID == id }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    /// "Garage › Shelf › Box 3"
+    func path(_ id: String?) -> String {
+        var names: [String] = [], seen: Set<String> = [], next = place(id)
+        while let place = next, seen.insert(place.id).inserted {
+            names.insert(place.name, at: 0)
+            next = self.place(place.parentID)
+        }
+        return names.joined(separator: " › ")
+    }
+
+    /// All places depth first, for an indented list.
+    var placeTree: [(place: Place, depth: Int)] {
+        var result: [(Place, Int)] = []
+        func walk(_ parent: String?, _ depth: Int) {
+            for place in children(of: parent) {
+                result.append((place, depth))
+                if depth < 20 { walk(place.id, depth + 1) }
+            }
+        }
+        walk(nil, 0)
+        return result
+    }
+
+    var recentPlaces: [Place] { state.recentPlaceIDs.compactMap(place) }
+
+    func selectPlace(_ id: String?) {
+        state.currentPlaceID = id
+        if let id { noteRecent(id) }
+    }
+
+    private func noteRecent(_ id: String) {
+        state.recentPlaceIDs = Array(([id] + state.recentPlaceIDs.filter { $0 != id }).prefix(4))
+    }
+
+    /// Available immediately, even offline; the server learns about it on the next sync.
+    @discardableResult
+    func createPlace(name: String, parentID: String?) -> Place {
+        let place = Place(id: Place.localPrefix + UUID().uuidString, name: name.trimmed.clipped(255), parentID: parentID.map(resolve))
+        state.pendingPlaces.append(place)
+        Task { await sync() }
+        return place
+    }
+
+    // MARK: Capturing
+
+    func addCaptured(_ data: Data) async throws {
+        let name = try await photos.add(data)
+        state.captured.append(name)
+    }
+
+    func removeCaptured(_ name: String) {
+        state.captured.removeAll { $0 == name }
+        photos.delete(name)
+    }
+
+    /// Turns the captured photos into a draft and hands it to the AI. The camera is free again right away.
+    func finishCapture(multiple: Bool) {
+        guard !state.captured.isEmpty else { return }
+        var draft = Draft(photos: state.captured, placeID: state.currentPlaceID, multiple: multiple)
+        if settings.recognizer == nil { draft.phase = .review }
+        var next = state
+        next.captured = []
+        next.drafts.append(draft)
+        state = next
+        recognizeWaiting()
+    }
+
+    // MARK: Drafts
+
+    func draft(_ id: UUID) -> Draft? { state.drafts.first { $0.id == id } }
+
+    func update(_ id: UUID, _ change: (inout Draft) -> Void) {
+        guard let index = state.drafts.firstIndex(where: { $0.id == id }) else { return }
+        var draft = state.drafts[index]
+        change(&draft)
+        if draft != state.drafts[index] { state.drafts[index] = draft }
+    }
+
+    var readyDrafts: [Draft] { state.drafts.filter { $0.phase == .review && $0.canSave } }
+
+    func save(_ ids: [UUID]) {
+        for id in ids {
+            guard let draft = draft(id), draft.canSave, id != uploadingID else { continue }
+            if let place = draft.placeID { noteRecent(place) }
+            update(id) { $0.phase = .queued; $0.message = nil }
+        }
+        Task { await sync() }
+    }
+
+    func delete(_ id: UUID) {
+        guard id != uploadingID, let draft = draft(id) else { return }
+        state.drafts.removeAll { $0.id == id }
+        releasePhotos(draft.photos)
+    }
+
+    private var usedPhotos: Set<String> { Set(state.drafts.flatMap(\.photos) + state.captured) }
+
+    /// Drafts split from one photo share files, so delete only what nobody uses any more.
+    private func releasePhotos(_ names: [String]) {
+        let used = usedPhotos
+        for name in names where !used.contains(name) { photos.delete(name) }
+    }
+
+    // MARK: AI
+
+    func retryRecognition(_ id: UUID) {
+        update(id) { $0.phase = .recognizing; $0.message = nil }
+        recognizeWaiting()
+    }
+
+    /// Starts recognition for waiting drafts, a few at a time.
+    private func recognizeWaiting() {
+        guard let recognizer = settings.recognizer else {
+            for draft in state.drafts where draft.phase == .recognizing {
+                update(draft.id) { $0.phase = .review }
+            }
+            return
+        }
+        for draft in state.drafts where draft.phase == .recognizing && !recognizing.contains(draft.id) {
+            guard recognizing.count < 3 else { return }
+            recognizing.insert(draft.id)
+            Task { await recognize(draft, with: recognizer) }
+        }
+    }
+
+    private func recognize(_ draft: Draft, with recognizer: any ItemRecognizer) async {
+        let background = BackgroundTime()
+        defer { background.end() }
+        do {
+            let language = settings.aiLanguage.trimmed
+            let context = RecognitionContext(existingTags: state.tags.map(\.name), multiple: draft.multiple,
+                                             language: language.isEmpty ? nil : language)
+            let suggestions = try await recognizer.recognize(jpegs: await photos.loadForAI(draft.photos), context: context)
+            apply(suggestions, to: draft.id)
+        } catch {
+            recognizing.remove(draft.id)
+            guard self.draft(draft.id)?.phase == .recognizing else { return }
+            // Stay in line while offline or suspended; resume() tries again.
+            if error.isConnectivity || error.isCancelled {
+                update(draft.id) { $0.message = "Waiting for connection" }
+                return
+            }
+            update(draft.id) { $0.phase = .review; $0.message = "AI: \(error.localizedDescription)" }
+        }
+        recognizing.remove(draft.id)
+        recognizeWaiting()
+    }
+
+    private func apply(_ suggestions: [Suggestion], to id: UUID) {
+        // The user may have deleted or saved the draft in the meantime; their version wins.
+        guard let index = state.drafts.firstIndex(where: { $0.id == id }), state.drafts[index].phase == .recognizing else { return }
+        let original = state.drafts[index]
+        guard !suggestions.isEmpty else {
+            update(id) { $0.phase = .review; $0.message = "The AI did not recognise anything" }
+            return
+        }
+        let used = original.multiple ? suggestions : Array(suggestions.prefix(1))
+        let filled = used.enumerated().map { offset, suggestion in
+            var draft = original
+            if offset > 0 { draft.id = UUID() }
+            fill(&draft, from: suggestion)
+            return draft
+        }
+        var next = state
+        next.drafts.replaceSubrange(index...index, with: filled)
+        state = next
+        if settings.autoSave { save(filled.map(\.id)) }
+    }
+
+    /// Fills only what the user has not typed already.
+    private func fill(_ draft: inout Draft, from suggestion: Suggestion) {
+        if draft.name.trimmed.isEmpty { draft.name = suggestion.name.trimmed.clipped(255) }
+        if draft.details.isEmpty { draft.details = suggestion.description.trimmed.clipped(1000) }
+        if draft.manufacturer.isEmpty { draft.manufacturer = suggestion.manufacturer.trimmed }
+        if draft.modelNumber.isEmpty { draft.modelNumber = suggestion.modelNumber.trimmed }
+        if draft.quantity == 1 { draft.quantity = max(1, suggestion.quantity) }
+        if draft.tags.isEmpty {
+            draft.tags = state.tags.map(\.name).filter { tag in suggestion.tags.contains { $0.matches(tag) } }
+        }
+        if let new = suggestion.newTag?.trimmed, !new.isEmpty {
+            if let known = state.tags.first(where: { $0.name.matches(new) }) {
+                if !draft.tags.contains(known.name) { draft.tags.append(known.name) }
+            } else {
+                draft.suggestedTag = new
+            }
+        }
+        draft.phase = .review
+        draft.message = nil
+    }
+
+    // MARK: Sync
+
+    /// Forgets cached server data after switching servers. Drafts stay and need a new container.
+    func connectionChanged() {
+        var next = state
+        next.places = []; next.pendingPlaces = []; next.tags = []
+        next.currentPlaceID = nil; next.recentPlaceIDs = []; next.createdItemIDs = []; next.lastSync = nil
+        for i in next.drafts.indices {
+            next.drafts[i].placeID = nil
+            next.drafts[i].remoteID = nil
+            next.drafts[i].createAttemptedAt = nil
+            if [.queued, .failed].contains(next.drafts[i].phase) { next.drafts[i].phase = .review }
+        }
+        state = next
+        syncError = nil
+        kick()
+    }
+
+    /// Two-way sync: fetch places and tags, create new containers, upload saved drafts.
+    /// Only one runs at a time; requests made meanwhile trigger another round.
+    func sync() async {
+        syncRequested = true
+        guard !isSyncing else { return }
+        isSyncing = true
+        let background = BackgroundTime()
+        defer { isSyncing = false; background.end() }
+        while syncRequested {
+            syncRequested = false
+            guard let backend = settings.backend else { return }
+            do {
+                try await pull(backend)
+                try await pushPlaces(backend)
+                try await pushDrafts(backend)
+                state.lastSync = Date()
+                syncError = nil
+            } catch where error.isCancelled {
+                return
+            } catch {
+                syncError = error.isConnectivity ? "Server not reachable. Items are kept here and sent later." : error.localizedDescription
+                // A round requested by a user action during this one would fail the same way.
+                if error.isConnectivity || error.isAccessDenied { return }
+            }
+        }
+    }
+
+    private func pull(_ backend: any InventoryBackend) async throws {
+        async let places = backend.places()
+        async let tags = backend.tags()
+        let (newPlaces, newTags) = try await (places, tags)
+        var next = state
+        next.places = newPlaces
+        next.tags = newTags.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        let known = Set((newPlaces + next.pendingPlaces).map(\.id))
+        if let current = next.currentPlaceID, !known.contains(current) { next.currentPlaceID = nil }
+        next.recentPlaceIDs.removeAll { !known.contains($0) }
+        state = next
+    }
+
+    private func pushPlaces(_ backend: any InventoryBackend) async throws {
+        while let pending = state.pendingPlaces.first {
+            let parent = pending.parentID.map(resolve)
+            // Same name in the same spot: an earlier attempt got through, or it already existed.
+            let existing = state.places.first { $0.parentID == parent && $0.name == pending.name }
+            let created: Place
+            if let existing { created = existing } else {
+                do {
+                    // Its own parent could not be created earlier.
+                    if parent?.hasPrefix(Place.localPrefix) == true { throw HTTPError(status: 404, message: "Parent container is missing") }
+                    created = try await backend.createPlace(name: pending.name, parentID: parent)
+                } catch let error as HTTPError where error.status == 404 || error.status == 422 || error.status == 400 {
+                    // The parent vanished or the name was refused; don't block everything behind it.
+                    state.pendingPlaces.removeAll { $0.id == pending.id }
+                    throw AppError("Could not create container “\(pending.name)”: \(error.localizedDescription)")
+                }
+            }
+            resolvedIDs[pending.id] = created.id
+            var next = state
+            next.pendingPlaces.removeAll { $0.id == pending.id }
+            if existing == nil { next.places.append(created) }
+            func fix(_ id: inout String?) { if id == pending.id { id = created.id } }
+            for i in next.pendingPlaces.indices { fix(&next.pendingPlaces[i].parentID) }
+            for i in next.drafts.indices { fix(&next.drafts[i].placeID) }
+            fix(&next.currentPlaceID)
+            next.recentPlaceIDs = next.recentPlaceIDs.map { $0 == pending.id ? created.id : $0 }
+            state = next
+        }
+    }
+
+    private func pushDrafts(_ backend: any InventoryBackend) async throws {
+        for id in state.drafts.filter({ $0.phase == .queued }).map(\.id) {
+            guard draft(id)?.phase == .queued else { continue }
+            uploadingID = id
+            defer { uploadingID = nil }
+            do {
+                try await upload(id, backend)
+                guard let done = draft(id) else { continue }
+                state.drafts.removeAll { $0.id == id }
+                releasePhotos(done.photos)
+            } catch where error.isConnectivity || error.isAccessDenied || error.isCancelled {
+                throw error
+            } catch {
+                update(id) {
+                    $0.phase = .failed
+                    $0.message = error.localizedDescription
+                    if (error as? HTTPError)?.status == 404 { $0.remoteID = nil }
+                }
+            }
+        }
+    }
+
+    private func upload(_ id: UUID, _ backend: any InventoryBackend) async throws {
+        guard let draft = draft(id) else { return }
+        guard let placeID = draft.placeID, state.places.contains(where: { $0.id == placeID }) else {
+            throw AppError("The container no longer exists. Pick another one.")
+        }
+
+        var stored: Set<String> = []
+        let itemID: String
+        if let remoteID = draft.remoteID {
+            itemID = remoteID
+            stored = try await backend.photoNames(itemID: remoteID)
+        } else {
+            itemID = try await createItem(draft, placeID: placeID, backend)
+        }
+
+        for (index, photo) in draft.photos.enumerated() where !stored.contains(photo) {
+            let data = try await photos.load(photo)
+            try await backend.uploadPhoto(data, name: photo, itemID: itemID, primary: index == 0)
+        }
+    }
+
+    private func createItem(_ draft: Draft, placeID: String, _ backend: any InventoryBackend) async throws -> String {
+        let name = draft.name.trimmed
+        if let attempt = draft.createAttemptedAt,
+           // The slack tolerates clocks that disagree; items this app knows it created are never adopted.
+           let found = try await backend.findItem(name: name, placeID: placeID, createdAfter: attempt.addingTimeInterval(-600),
+                                                  excluding: Set(state.createdItemIDs)) {
+            noteCreated(found, for: draft.id)
+            return found
+        }
+        let item = NewItem(name: name, description: draft.details.trimmed, quantity: draft.quantity, placeID: placeID,
+                           tagIDs: try await tagIDs(for: draft.tags, backend),
+                           manufacturer: draft.manufacturer.trimmed, modelNumber: draft.modelNumber.trimmed)
+        update(draft.id) { $0.createAttemptedAt = Date() }
+        do {
+            let itemID = try await backend.createItem(item)
+            noteCreated(itemID, for: draft.id)
+            return itemID
+        } catch let error as HTTPError where error.status < 500 {
+            update(draft.id) { $0.createAttemptedAt = nil } // definitely not created
+            throw error
+        }
+    }
+
+    private func noteCreated(_ itemID: String, for id: UUID) {
+        update(id) { $0.remoteID = itemID; $0.createAttemptedAt = nil }
+        state.createdItemIDs = Array((state.createdItemIDs + [itemID]).suffix(200))
+    }
+
+    private func tagIDs(for names: [String], _ backend: any InventoryBackend) async throws -> [String] {
+        var ids: [String] = []
+        for name in names {
+            if let tag = state.tags.first(where: { $0.name.matches(name) }) {
+                ids.append(tag.id)
+            } else {
+                let tag = try await backend.createTag(name: name.trimmed)
+                state.tags.append(tag)
+                ids.append(tag.id)
+            }
+        }
+        return ids
+    }
+}
+
+/// Asks iOS for a little more time so work in flight can finish after the app is left.
+@MainActor
+private final class BackgroundTime {
+    private var id = UIBackgroundTaskIdentifier.invalid
+
+    init() {
+        id = UIApplication.shared.beginBackgroundTask { [weak self] in
+            MainActor.assumeIsolated { self?.end() }
+        }
+    }
+
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
+    }
+}

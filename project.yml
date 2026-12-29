@@ -1,0 +1,65 @@
+name: BoxApp
+options:
+  bundleIdPrefix: app.boxapp
+  deploymentTarget:
+    iOS: "18.0"
+configFiles:
+  Debug: Config/Base.xcconfig
+  Release: Config/Base.xcconfig
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    CODE_SIGN_STYLE: Automatic
+targets:
+  BoxApp:
+    type: application
+    platform: iOS
+    sources: [BoxApp]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.boxapp.ios
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+    info:
+      path: BoxApp/Info.plist
+      properties:
+        CFBundleDisplayName: BoxApp
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        ITSAppUsesNonExemptEncryption: false
+        UIRequiresFullScreen: true
+        NSCameraUsageDescription: Take photos of the things you add to your inventory.
+        NSLocalNetworkUsageDescription: Connect to an inventory server on your home network.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+    postBuildScripts:
+      # Debug builds only: prefill the connection from .env so nothing has to be typed on the phone.
+      # Release builds never contain these credentials.
+      - name: Copy .env into Debug builds
+        basedOnDependencyAnalysis: false
+        script: |
+          DEST="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/dev.env"
+          rm -f "$DEST"
+          if [ "$CONFIGURATION" = "Debug" ] && [ -f "$SRCROOT/.env" ]; then
+            cp "$SRCROOT/.env" "$DEST"
+          fi
+  BoxAppTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [BoxAppTests]
+    dependencies: [{target: BoxApp}]
+    settings: {base: {GENERATE_INFOPLIST_FILE: YES}}
+  BoxAppUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [BoxAppUITests]
+    dependencies: [{target: BoxApp}]
+    settings: {base: {GENERATE_INFOPLIST_FILE: YES}}
+schemes:
+  BoxApp:
+    build: {targets: {BoxApp: all}}
+    test: {targets: [BoxAppTests, BoxAppUITests]}
