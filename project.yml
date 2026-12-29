@@ -37,6 +37,11 @@ targets:
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
     postBuildScripts:
+      - name: Embed Privatemode SDK
+        basedOnDependencyAnalysis: false
+        script: |
+          "$SRCROOT/scripts/fetch-privatemode.sh"
+          rsync -a --delete "$SRCROOT/Vendor/privatemode/" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/privatemode/"
       # Debug builds only: prefill the connection from .env so nothing has to be typed on the phone.
       # Release builds never contain these credentials.
       - name: Copy .env into Debug builds

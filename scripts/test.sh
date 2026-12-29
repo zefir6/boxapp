@@ -21,12 +21,14 @@ post users/register '{"name":"t","email":"t@example.com","password":"testtest123
 LOGIN=$(post users/login '{"username":"t@example.com","password":"testtest1234"}' | json)
 KEY=$(post users/self/api-keys '{"name":"test"}' -H "Authorization: Bearer ${LOGIN#Bearer }" | json)
 
+./scripts/fetch-privatemode.sh
 xcodegen generate --quiet
 xcodebuild build-for-testing -quiet -project BoxApp.xcodeproj -scheme BoxApp \
   -destination "generic/platform=iOS Simulator" -derivedDataPath build ONLY_ACTIVE_ARCH=YES ARCHS=arm64
 
 # The suites are independent, so they run at the same time on two simulators.
 export TEST_RUNNER_TEST_HOMEBOX_URL="$URL" TEST_RUNNER_TEST_HOMEBOX_API="$KEY" TEST_RUNNER_TEST_AI_URL="http://127.0.0.1:$AI_PORT"
+export TEST_RUNNER_TEST_PRIVATEMODE_KEY="${PRIVATEMODE_API_KEY:-}" # optional: also tests real attestation
 suite() {
   rm -rf "build/$1.xcresult"
   xcodebuild test-without-building -project BoxApp.xcodeproj -scheme BoxApp -derivedDataPath build \

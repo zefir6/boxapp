@@ -57,7 +57,7 @@ struct UnitTests {
     }
 
     /// Full HTTP round trip against scripts/fake_ai.py, which validates each provider's request format.
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["TEST_AI_URL"] != nil), arguments: AIProvider.allCases)
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["TEST_AI_URL"] != nil), arguments: [AIProvider.claude, .openAI])
     func recognizesThroughHTTP(provider: AIProvider) async throws {
         let url = try #require(URL(string: ProcessInfo.processInfo.environment["TEST_AI_URL"]!))
         let context = RecognitionContext(existingTags: ["Appliances"], multiple: false)

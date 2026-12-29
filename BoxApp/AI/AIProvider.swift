@@ -45,7 +45,7 @@ enum AIProvider: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .claude: "Photos you capture are sent to Anthropic."
         case .openAI: "Photos you capture are sent to OpenAI."
-        case .privatemode: "Photos are sent to Privatemode’s proxyless API and processed in encrypted memory in the EU. Without their proxy, this app cannot verify that itself, so you rely on Privatemode’s zero-retention policy."
+        case .privatemode: "Photos are encrypted on this phone and sent to Privatemode only after the app has verified their servers by remote attestation. If that check fails, nothing is sent."
         }
     }
 
@@ -58,31 +58,35 @@ enum AIProvider: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    private var baseURL: URL {
-        switch self {
-        case .claude: URL(string: "https://api.anthropic.com")!
-        case .openAI: URL(string: "https://api.openai.com")!
-        case .privatemode: URL(string: "https://proxyless-api.privatemode.ai")!
-        }
-    }
-
     func make(apiKey: String, model: String, baseURL override: URL? = nil) -> any ItemRecognizer {
-        let url = override ?? baseURL
         switch self {
-        case .claude: return ClaudeRecognizer(apiKey: apiKey, model: model, baseURL: url)
-        case .openAI, .privatemode: return ChatCompletionsRecognizer(apiKey: apiKey, model: model, baseURL: url)
+        case .claude: ClaudeRecognizer(apiKey: apiKey, model: model, baseURL: override ?? Self.anthropicURL)
+        case .openAI: ChatCompletionsRecognizer(apiKey: apiKey, model: model, transport: .https(override ?? Self.openAIURL))
+        case .privatemode: ChatCompletionsRecognizer(apiKey: apiKey, model: model, transport: .privatemode)
         }
     }
 
-    /// Lists models, which is free, to find out whether the key is accepted.
+    private static let anthropicURL = URL(string: "https://api.anthropic.com")!
+    private static let openAIURL = URL(string: "https://api.openai.com")!
+
+    /// Finds out for free whether the key is accepted. For Privatemode this includes verifying their servers.
     func checkKey(_ key: String, baseURL override: URL? = nil) async throws {
-        var request = URLRequest(url: (override ?? baseURL).appending(path: "v1/models"))
-        if self == .claude {
+        var request: URLRequest
+        switch self {
+        case .privatemode:
+            return try await PrivatemodeEngine.shared.verify(apiKey: key)
+        case .claude:
+            request = URLRequest(url: (override ?? Self.anthropicURL).appending(path: "v1/models"))
             request.setValue(key, forHTTPHeaderField: "x-api-key")
             request.setValue(ClaudeRecognizer.apiVersion, forHTTPHeaderField: "anthropic-version")
-        } else {
+        case .openAI:
+            request = URLRequest(url: (override ?? Self.openAIURL).appending(path: "v1/models"))
             request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
         }
         _ = try await HTTP.send(request)
+    }
+
+    var keyAcceptedMessage: String {
+        self == .privatemode ? "Servers verified and key accepted" : "\(title) accepted the key"
     }
 }

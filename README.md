@@ -29,8 +29,14 @@ Release builds never include it; enter the details under Settings.
 
 Containers are Homebox locations (they nest); categories are Homebox tags.
 
-Privatemode is used through its proxyless API: data is processed in encrypted memory, but without their proxy or SDK the
-app cannot verify that by attestation, so you trust Privatemode's zero-retention policy.
+### Privatemode
+
+The app embeds [Privatemode's SDK](https://docs.privatemode.ai/reference/sdk/) and runs it in an invisible web view
+(`PrivatemodeEngine`). It verifies their servers by remote attestation and encrypts photos on the phone; no proxy is
+needed, and nothing is sent if verification fails. As in the SDK's default mode, the expected server configuration is the
+manifest Privatemode currently publishes; it is not pinned.
+
+The SDK (MIT, 29 MB) is downloaded at build time by `scripts/fetch-privatemode.sh`, pinned by version and checksum.
 
 ## Extending
 
@@ -40,3 +46,4 @@ app cannot verify that by attestation, so you trust Privatemode's zero-retention
 ## Tests
 
 `./scripts/test.sh` runs everything against a disposable Homebox in Docker and a fake AI. It never touches the server in `.env`.
+With `PRIVATEMODE_API_KEY` set in the environment it also tests real attestation and recognition.

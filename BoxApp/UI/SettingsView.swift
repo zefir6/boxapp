@@ -71,7 +71,7 @@ struct SettingsView: View {
         let outcome: (String, Bool)
         do {
             try await store.settings.checkAIKey()
-            outcome = ("\(provider.title) accepted the key", false)
+            outcome = (provider.keyAcceptedMessage, false)
         } catch { outcome = (error.localizedDescription, true) }
         if provider == store.settings.aiProvider { (aiResult, aiFailed) = outcome }
     }
