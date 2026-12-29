@@ -43,6 +43,26 @@ struct RemoteItemDetail: Sendable {
     var photoIDs: [String]
 }
 
+enum ItemOrder: String, CaseIterable, Identifiable, Sendable {
+    case newest, name
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .newest: "Newest first"
+        case .name: "Name"
+        }
+    }
+}
+
+/// Which items to list. Empty fields do not restrict anything.
+struct ItemFilter: Hashable, Sendable {
+    var query = ""
+    var placeID: String?
+    var tagID: String?
+    var order = ItemOrder.name
+}
+
 struct ItemPage: Sendable {
     var items: [RemoteItem]
     var total: Int

@@ -66,7 +66,7 @@ struct FakeClient: InventoryBackend {
     }
     func photoNames(itemID: String) async throws -> Set<String> { try await server.check(); return Set(await server.photos[itemID] ?? []) }
     func uploadPhoto(_ jpeg: Data, name: String, itemID: String, primary: Bool) async throws { try await server.upload(name, itemID) }
-    func items(query: String, placeID: String?, page: Int) async throws -> ItemPage { ItemPage(items: [], total: 0) }
+    func items(_ filter: ItemFilter, page: Int) async throws -> ItemPage { ItemPage(items: [], total: 0) }
     func itemDetail(id: String) async throws -> RemoteItemDetail { throw AppError("unused") }
     func photo(itemID: String, photoID: String) async throws -> Data { Data() }
     func webURL(itemID: String) -> URL? { nil }

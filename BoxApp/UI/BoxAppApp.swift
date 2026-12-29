@@ -16,7 +16,7 @@ struct BoxAppApp: App {
     }
 }
 
-enum AppTab: Hashable { case capture, inbox, browse, settings }
+enum AppTab: Hashable { case capture, inbox, items, browse, settings }
 
 struct RootView: View {
     @Environment(AppStore.self) private var store
@@ -30,6 +30,7 @@ struct RootView: View {
                 }
                 SwiftUI.Tab("Inbox", systemImage: "tray.full.fill", value: AppTab.inbox) { InboxView() }
                     .badge(store.state.drafts.count)
+                SwiftUI.Tab("Items", systemImage: "list.bullet", value: AppTab.items) { ItemsView() }
                 SwiftUI.Tab("Browse", systemImage: "shippingbox.fill", value: AppTab.browse) {
                     BrowseView { tab = .capture }
                 }

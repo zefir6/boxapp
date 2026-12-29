@@ -26,6 +26,8 @@ Release builds never include it; enter the details under Settings.
 2. **Inbox**: AI suggestions arrive in the background. Correct them, or tap *Save all*.
 3. **Sync**: containers and categories are fetched, new containers and items are uploaded. Everything is stored on the
    phone first, so it works offline, and interrupted uploads resume without duplicates.
+4. **Items**: everything on the server, newest first; search, sort by name, or show one category. **Browse** goes through
+   it container by container.
 
 Containers are Homebox locations (they nest); categories are Homebox tags.
 

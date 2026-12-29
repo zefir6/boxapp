@@ -25,6 +25,8 @@ final class AppStore {
     private(set) var isSyncing = false
     private(set) var uploadingID: UUID?
     private(set) var syncError: String?
+    /// Grows with every finished upload, so lists of server items know when to reload.
+    private(set) var uploadedCount = 0
 
     private let stateURL: URL
     private var syncRequested = false
@@ -380,6 +382,7 @@ final class AppStore {
                 guard let done = draft(id) else { continue }
                 state.drafts.removeAll { $0.id == id }
                 releasePhotos(done.photos)
+                uploadedCount += 1
             } catch where error.isConnectivity || error.isAccessDenied || error.isCancelled {
                 throw error
             } catch {

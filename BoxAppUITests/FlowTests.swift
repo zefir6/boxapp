@@ -17,6 +17,11 @@ final class FlowTests: XCTestCase {
         let allow = springboard.buttons["Allow"]
         if allow.waitForExistence(timeout: 4) { allow.tap() }
 
+        // Open the list first, so that it has to notice the new item by itself later.
+        app.tabBars.buttons["Items"].tap()
+        XCTAssertTrue(app.buttons["itemOptions"].waitForExistence(timeout: 5))
+        app.tabBars.buttons["Capture"].tap()
+
         // Create a container on the fly and make it current.
         let boxName = "Box \(Int.random(in: 1000...9999))"
         app.buttons["placeButton"].tap()
@@ -45,18 +50,41 @@ final class FlowTests: XCTestCase {
         app.buttons["saveAll"].tap()
         XCTAssertTrue(app.staticTexts["All done"].waitForExistence(timeout: 15))
 
+        app.tabBars.buttons["Items"].tap()
+        let listed = element(app, "2 × Test hammer")
+        XCTAssertTrue(listed.waitForExistence(timeout: 10))
+        shot("5-items")
+        filter(app, by: "Appliances")
+        XCTAssertTrue(app.staticTexts["No items"].waitForExistence(timeout: 10))
+        XCTAssertFalse(listed.exists)
+        filter(app, by: "General")
+        XCTAssertTrue(listed.waitForExistence(timeout: 10))
+        shot("6-items-filtered")
+        app.buttons["Show all"].tap()
+
         app.tabBars.buttons["Browse"].tap()
         let search = app.searchFields.firstMatch
         search.tap(); search.typeText("Test hammer")
         let found = element(app, "2 × Test hammer")
         XCTAssertTrue(found.waitForExistence(timeout: 10))
-        shot("5-search")
+        shot("7-search")
         found.tap()
         XCTAssertTrue(element(app, "Edit in Homebox").waitForExistence(timeout: 10))
         sleep(1)
-        shot("6-detail")
+        shot("8-detail")
         app.tabBars.buttons["Settings"].tap()
-        shot("7-settings")
+        shot("9-settings")
+    }
+
+    @MainActor
+    private func filter(_ app: XCUIApplication, by category: String) {
+        app.buttons["itemOptions"].tap()
+        let categories = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Category'")).firstMatch
+        XCTAssertTrue(categories.waitForExistence(timeout: 5))
+        categories.tap()
+        let choice = app.buttons[category]
+        XCTAssertTrue(choice.waitForExistence(timeout: 5))
+        choice.tap()
     }
 
     /// List rows surface as buttons with a combined label, so match on label rather than type.

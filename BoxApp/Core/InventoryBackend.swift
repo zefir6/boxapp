@@ -21,7 +21,7 @@ protocol InventoryBackend: Sendable {
     func uploadPhoto(_ jpeg: Data, name: String, itemID: String, primary: Bool) async throws
 
     /// `page` starts at 1.
-    func items(query: String, placeID: String?, page: Int) async throws -> ItemPage
+    func items(_ filter: ItemFilter, page: Int) async throws -> ItemPage
     func itemDetail(id: String) async throws -> RemoteItemDetail
     func photo(itemID: String, photoID: String) async throws -> Data
     func webURL(itemID: String) -> URL?

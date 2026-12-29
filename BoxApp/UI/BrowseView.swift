@@ -10,7 +10,7 @@ struct BrowseView: View {
         NavigationStack {
             Group {
                 if search.trimmed.isEmpty { PlaceContents(placeID: nil, startCapture: startCapture) }
-                else { List { ItemRows(query: search.trimmed, placeID: nil).id(search.trimmed) } }
+                else { List { ItemRows(filter: ItemFilter(query: search.trimmed)) } }
             }
             .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search all items")
             .navigationDestination(for: Place.self) { PlaceContents(placeID: $0.id, startCapture: startCapture) }
@@ -35,7 +35,7 @@ private struct PlaceContents: View {
                 Button("New container", systemImage: "plus") { creating = NewPlace(name: "", parentID: placeID.map(store.resolve)) }
             }
             if let place = store.place(placeID), !place.isLocal {
-                Section("Items") { ItemRows(query: "", placeID: place.id).id(refresh) }
+                Section("Items") { ItemRows(filter: ItemFilter(placeID: place.id)).id(refresh) }
             }
         }
         .navigationTitle(store.place(placeID)?.name ?? "Browse")
@@ -51,11 +51,16 @@ private struct PlaceContents: View {
     }
 }
 
-/// Paged list of server items.
-private struct ItemRows: View {
+/// Paged list of server items. Starts over when the filter changes.
+struct ItemRows: View {
+    let filter: ItemFilter
+
+    var body: some View { LoadedItemRows(filter: filter).id(filter) }
+}
+
+private struct LoadedItemRows: View {
     @Environment(AppStore.self) private var store
-    let query: String
-    let placeID: String?
+    let filter: ItemFilter
     @State private var items: [RemoteItem] = []
     @State private var page = 0
     @State private var hasMore = true
@@ -68,7 +73,7 @@ private struct ItemRows: View {
                     RemotePhoto(itemID: item.id, photoID: item.imageID)
                     VStack(alignment: .leading) {
                         Text(item.quantity > 1 ? "\(item.quantity) × \(item.name)" : item.name)
-                        if placeID == nil, let place = item.placeName { Text(place).font(.caption).foregroundStyle(.secondary) }
+                        if filter.placeID == nil, let place = item.placeName { Text(place).font(.caption).foregroundStyle(.secondary) }
                     }
                 }
             }
@@ -85,8 +90,8 @@ private struct ItemRows: View {
     private func loadNext() async {
         guard let backend = store.settings.backend else { return }
         do {
-            if !query.isEmpty { try await Task.sleep(for: .milliseconds(300)) } // wait until typing pauses
-            let result = try await backend.items(query: query, placeID: placeID, page: page + 1)
+            if !filter.query.isEmpty { try await Task.sleep(for: .milliseconds(300)) } // wait until typing pauses
+            let result = try await backend.items(filter, page: page + 1)
             let known = Set(items.map(\.id))
             items += result.items.filter { !known.contains($0.id) }
             hasMore = !result.items.isEmpty && items.count < result.total
@@ -96,7 +101,7 @@ private struct ItemRows: View {
     }
 }
 
-private struct ItemDetailView: View {
+struct ItemDetailView: View {
     @Environment(AppStore.self) private var store
     let item: RemoteItem
     @State private var detail: RemoteItemDetail?

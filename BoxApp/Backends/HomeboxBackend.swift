@@ -166,13 +166,15 @@ struct HomeboxBackend: InventoryBackend {
         _ = try await HTTP.send(req)
     }
 
-    func items(query: String, placeID: String?, page: Int) async throws -> ItemPage {
+    func items(_ filter: ItemFilter, page: Int) async throws -> ItemPage {
         var params: [URLQueryItem] = [
             .init(name: "page", value: "\(page)"), .init(name: "pageSize", value: "50"),
-            .init(name: "orderBy", value: "name"),
+            .init(name: "orderBy", value: filter.order == .newest ? "createdAt" : "name"),
+            .init(name: "orderDirection", value: filter.order == .newest ? "desc" : "asc"),
         ]
-        if !query.isEmpty { params.append(.init(name: "q", value: query)) }
-        if let placeID { params.append(.init(name: "parentIds", value: placeID)) }
+        if !filter.query.isEmpty { params.append(.init(name: "q", value: filter.query)) }
+        if let tagID = filter.tagID { params.append(.init(name: "tags", value: tagID)) }
+        if let placeID = filter.placeID { params.append(.init(name: "parentIds", value: placeID)) }
         let list: EntityList = try await get("entities", query: params)
         return ItemPage(items: list.items?.map(\.remoteItem) ?? [], total: list.total)
     }

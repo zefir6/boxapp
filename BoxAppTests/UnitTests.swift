@@ -108,9 +108,19 @@ struct HomeboxIntegrationTests {
         #expect(detail.photoIDs.count == 2)
         #expect(try await backend.photo(itemID: id, photoID: detail.photoIDs[0]) == jpeg)
 
-        let inBox = try await backend.items(query: "", placeID: box.id, page: 1)
+        let inBox = try await backend.items(ItemFilter(placeID: box.id), page: 1)
         #expect(inBox.items.map(\.id) == [id] && inBox.total == 1)
-        #expect(try await backend.items(query: "Wiertarka", placeID: nil, page: 1).items.contains { $0.id == id })
+        #expect(try await backend.items(ItemFilter(query: "Wiertarka"), page: 1).items.contains { $0.id == id })
+
+        try await Task.sleep(for: .seconds(1.1)) // so the creation times differ
+        let second = try await backend.createItem(NewItem(name: "Zszywacz", description: "", quantity: 1, placeID: box.id,
+                                                          tagIDs: [], manufacturer: "", modelNumber: ""))
+        let newest = try await backend.items(ItemFilter(placeID: box.id, order: .newest), page: 1)
+        #expect(newest.items.map(\.id) == [second, id])
+        let byName = try await backend.items(ItemFilter(placeID: box.id, order: .name), page: 1)
+        #expect(byName.items.map(\.id) == [id, second])
+        let tagged = try await backend.items(ItemFilter(tagID: tag.id), page: 1)
+        #expect(tagged.items.map(\.id) == [id] && tagged.total == 1)
     }
 
     @Test func badKeyIsReported() async {
