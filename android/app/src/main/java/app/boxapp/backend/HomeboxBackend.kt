@@ -15,6 +15,8 @@ import app.boxapp.core.clipped
 import java.time.Instant
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.HttpUrl
@@ -119,17 +121,31 @@ class HomeboxBackend(baseURL: String, private val token: String) : InventoryBack
         return Place(entity.id, entity.name, parentID)
     }
 
+    override suspend fun renamePlace(id: String, name: String) = editEntity(id) { put("name", JsonPrimitive(name.clipped(255))) }
+
+    override suspend fun movePlace(id: String, parentID: String?) {
+        // Homebox accepts a loop, after which everything in it is missing from its tree. So look at the latest state first.
+        val parents = places().associate { it.id to it.parentID }
+        val seen = HashSet<String>()
+        var next = parentID
+        while (next != null && seen.add(next)) {
+            if (next == id) throw AppError("A container cannot be inside itself")
+            next = parents[next]
+        }
+        editEntity(id) { put("parentId", parentID?.let(::JsonPrimitive) ?: JsonNull); remove("locationId") }
+    }
+
     /** Homebox can only replace a whole entity and clears whatever is missing (PATCH ignores the name), so send back all it has. */
-    override suspend fun renamePlace(id: String, name: String) {
+    private suspend fun editEntity(id: String, change: MutableMap<String, JsonElement>.() -> Unit) {
         val entity = get<JsonObject>("entities/$id")
         fun reference(key: String) = (entity[key] as? JsonObject)?.get("id")
-        val body = buildMap {
+        val body = buildMap<String, JsonElement> {
             putAll(entity - setOf("parent", "location", "entityType", "tags", "attachments"))
             reference("entityType")?.let { put("entityTypeId", it) }
             reference("parent")?.let { put("parentId", it) }
             reference("location")?.takeIf { it != reference("parent") }?.let { put("locationId", it) }
             put("tagIds", JsonArray((entity["tags"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.get("id") }))
-            put("name", JsonPrimitive(name.clipped(255)))
+            change()
         }
         val json = LenientJson.encodeToString(JsonObject(body)).toRequestBody("application/json".toMediaType())
         Http.send(request(url("api/v1/entities/$id").build()).put(json).build())

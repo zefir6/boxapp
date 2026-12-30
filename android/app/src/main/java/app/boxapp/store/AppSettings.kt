@@ -12,6 +12,9 @@ import app.boxapp.backend.InventoryBackend
 import app.boxapp.core.Prefs
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
+/** The main screens, in the order of the bar at the bottom. */
+enum class Tab { Capture, Inbox, Items, Browse, Settings }
+
 /** Connection and AI settings. Keys live in `secrets`, the rest in `prefs`. */
 class AppSettings(private val prefs: Prefs, private val secrets: Prefs, private val privatemode: PrivatemodeConnection) {
     var backendKind by mutableStateOf(BackendKind.entries.firstOrNull { it.name == prefs["backendKind"] } ?: BackendKind.Homebox); private set
@@ -23,6 +26,7 @@ class AppSettings(private val prefs: Prefs, private val secrets: Prefs, private 
     private val models = mutableStateMapOf<AIProvider, String>()
     private var language by mutableStateOf(prefs["aiLanguage"])
     private var saveUnseen by mutableStateOf(prefs["autoSave"] == "true")
+    private var firstTab by mutableStateOf(Tab.entries.firstOrNull { it.name == prefs["startTab"] } ?: Tab.Capture)
     private var aiBaseURL: String? = null
 
     init {
@@ -56,6 +60,11 @@ class AppSettings(private val prefs: Prefs, private val secrets: Prefs, private 
     var autoSave: Boolean
         get() = saveUnseen
         set(value) { saveUnseen = value; prefs["autoSave"] = value.toString() }
+
+    /** The screen shown when the app is opened. */
+    var startTab: Tab
+        get() = firstTab
+        set(value) { firstTab = value; prefs["startTab"] = value.name }
 
     // Test seams.
     var backendOverride: InventoryBackend? = null

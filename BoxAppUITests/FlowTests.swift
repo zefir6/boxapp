@@ -82,8 +82,18 @@ final class FlowTests: XCTestCase {
         app.alerts.buttons["Save"].tap()
         XCTAssertTrue(app.navigationBars[renamed].waitForExistence(timeout: 5))
         shot("6a-renamed")
+        app.buttons["movePlace"].tap()
+        let garage = app.buttons.matching(NSPredicate(format: "label == 'Garage'")).firstMatch
+        XCTAssertTrue(garage.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Top level"].exists)
+        shot("6a-move")
+        garage.tap()
+        let inside = app.buttons.matching(NSPredicate(format: "identifier == 'movePlace' AND label CONTAINS 'Garage'")).firstMatch
+        XCTAssertTrue(inside.waitForExistence(timeout: 5))
+        shot("6a-moved")
         app.navigationBars.buttons.firstMatch.tap()
-        XCTAssertTrue(element(app, renamed).waitForExistence(timeout: 5))
+        XCTAssertTrue(element(app, "Garage").waitForExistence(timeout: 5))
+        XCTAssertFalse(element(app, renamed).exists)
         app.buttons["QR labels"].tap()
         XCTAssertTrue(app.buttons["Select all"].waitForExistence(timeout: 5))
         app.buttons["Select all"].tap()
@@ -108,6 +118,32 @@ final class FlowTests: XCTestCase {
         shot("8-detail")
         app.tabBars.buttons["Settings"].tap()
         shot("9-settings")
+        startWith(app, "Browse")
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.tabBars.buttons["Browse"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.tabBars.buttons["Browse"].isSelected)
+        app.tabBars.buttons["Settings"].tap()
+        startWith(app, "Capture") // remembered on the simulator, so put it back
+        XCUIDevice.shared.press(.home)
+        sleep(2)
+        shot("10-home-screen")
+    }
+
+    @MainActor
+    private func startWith(_ app: XCUIApplication, _ name: String) {
+        let picker = app.descendants(matching: .any)["startTab"].firstMatch
+        for _ in 0..<4 where !(picker.exists && picker.isHittable) { app.swipeUp() }
+        picker.tap()
+        sleep(1)
+        // The tab bar has a button of the same name.
+        let choice = app.buttons.matching(NSPredicate(format: "label == %@", name)).allElementsBoundByIndex.first {
+            $0.isHittable && $0.frame.minY < app.tabBars.firstMatch.frame.minY
+        }
+        XCTAssertNotNil(choice)
+        choice?.tap()
+        sleep(1)
+        shot("9-start-with-\(name)")
     }
 
     @MainActor

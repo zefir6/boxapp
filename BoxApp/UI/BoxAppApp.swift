@@ -16,11 +16,17 @@ struct BoxAppApp: App {
     }
 }
 
-enum AppTab: Hashable { case capture, inbox, items, browse, settings }
+enum AppTab: String {
+    case capture, inbox, items, browse, settings
+
+    /// Where the user chose to begin.
+    static let startKey = "startTab"
+    static var start: AppTab { UserDefaults.standard.string(forKey: startKey).flatMap(AppTab.init) ?? .capture }
+}
 
 struct RootView: View {
     @Environment(AppStore.self) private var store
-    @State private var tab = AppTab.capture
+    @State private var tab = AppTab.start
 
     var body: some View {
         if store.settings.isConnected {

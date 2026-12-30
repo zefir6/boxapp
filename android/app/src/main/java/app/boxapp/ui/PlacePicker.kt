@@ -39,11 +39,20 @@ import app.boxapp.core.Place
 
 /** Pick a container or create one without leaving the flow. */
 @Composable
-fun PlacePicker(selection: String?, onClose: () -> Unit, title: String = "Container", canCreate: Boolean = true, onSelect: (String) -> Unit) {
+fun PlacePicker(
+    selection: String?, onClose: () -> Unit, title: String = "Container", canCreate: Boolean = true,
+    /** Not offered, and neither is anything in it. */
+    excluding: String? = null,
+    /** Offers the top level too, when set. */
+    onTopLevel: (() -> Unit)? = null,
+    onSelect: (String) -> Unit,
+) {
     val store = LocalStore.current
     var search by remember { mutableStateOf("") }
     var newName by remember { mutableStateOf<String?>(null) }
     fun choose(place: Place) { onSelect(place.id); onClose() }
+    val recent = store.recentPlaces.filter { !store.isInside(it.id, excluding) }
+    val tree = store.placeTree.filter { (place, _) -> !store.isInside(place.id, excluding) }
 
     FullScreen(title, onClose, actions = {
         if (canCreate) IconButton({ newName = "" }) { Icon(Icons.Rounded.Add, "New container") }
@@ -52,14 +61,20 @@ fun PlacePicker(selection: String?, onClose: () -> Unit, title: String = "Contai
             item { SearchField(search, if (canCreate) "Find or create" else "Find") { search = it } }
             val query = search.trim()
             if (query.isEmpty()) {
-                if (store.recentPlaces.isNotEmpty()) {
+                if (onTopLevel != null) item {
+                    ListRow(
+                        { Text("Top level") }, Modifier.clickable { onTopLevel(); onClose() },
+                        trailingContent = { if (selection == null) Icon(Icons.Rounded.Check, "Selected") },
+                    )
+                }
+                if (recent.isNotEmpty()) {
                     item { SectionTitle("Recent") }
-                    items(store.recentPlaces) { PlaceRow(it, store.path(it.id), selected = it.id == selection) { choose(it) } }
+                    items(recent) { PlaceRow(it, store.path(it.id), selected = it.id == selection) { choose(it) } }
                 }
                 item { SectionTitle("All containers") }
-                items(store.placeTree) { (place, depth) -> PlaceRow(place, place.name, depth, place.id == selection) { choose(place) } }
+                items(tree) { (place, depth) -> PlaceRow(place, place.name, depth, place.id == selection) { choose(place) } }
             } else {
-                items(store.placeTree.map { it.first }.filter { it.name.contains(query, ignoreCase = true) }) {
+                items(tree.map { it.first }.filter { it.name.contains(query, ignoreCase = true) }) {
                     PlaceRow(it, store.path(it.id), selected = it.id == selection) { choose(it) }
                 }
                 if (canCreate) item {

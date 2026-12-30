@@ -19,6 +19,8 @@ interface InventoryBackend {
     suspend fun createPlace(name: String, parentID: String?): Place
     /** Changes only the name; everything else stored about the container stays. */
     suspend fun renamePlace(id: String, name: String)
+    /** Puts a container with all its contents into another one, or at the top level. Must refuse to put it inside itself. */
+    suspend fun movePlace(id: String, parentID: String?)
 
     suspend fun tags(): List<Tag>
     suspend fun createTag(name: String): Tag

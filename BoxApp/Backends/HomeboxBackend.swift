@@ -120,8 +120,23 @@ struct HomeboxBackend: InventoryBackend {
         return Place(id: entity.id, name: entity.name, parentID: parentID)
     }
 
-    /// Homebox can only replace a whole entity and clears whatever is missing (PATCH ignores the name), so send back all it has.
     func renamePlace(id: String, name: String) async throws {
+        try await editEntity(id) { $0["name"] = name.clipped(255) }
+    }
+
+    func movePlace(id: String, parentID: String?) async throws {
+        // Homebox accepts a loop, after which everything in it is missing from its tree. So look at the latest state first.
+        let parents = Dictionary(try await places().map { ($0.id, $0.parentID) }) { first, _ in first }
+        var seen: Set<String> = [], next = parentID
+        while let current = next, seen.insert(current).inserted {
+            if current == id { throw AppError("A container cannot be inside itself") }
+            next = parents[current] ?? nil
+        }
+        try await editEntity(id) { $0["parentId"] = parentID ?? NSNull(); $0["locationId"] = nil }
+    }
+
+    /// Homebox can only replace a whole entity and clears whatever is missing (PATCH ignores the name), so send back all it has.
+    private func editEntity(_ id: String, _ change: (inout [String: Any]) -> Void) async throws {
         var entity = try jsonObject(await HTTP.send(request("GET", "entities/\(id)")))
         func reference(_ key: String) -> String? { (entity[key] as? [String: Any])?["id"] as? String }
         let parent = reference("parent"), location = reference("location")
@@ -130,7 +145,7 @@ struct HomeboxBackend: InventoryBackend {
         if location != parent { entity["locationId"] = location }
         entity["tagIds"] = (entity["tags"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }
         for key in ["parent", "location", "entityType", "tags", "attachments"] { entity[key] = nil }
-        entity["name"] = name.clipped(255)
+        change(&entity)
         var req = request("PUT", "entities/\(id)")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try JSONSerialization.data(withJSONObject: entity)

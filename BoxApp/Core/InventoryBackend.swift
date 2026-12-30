@@ -10,6 +10,8 @@ protocol InventoryBackend: Sendable {
     func createPlace(name: String, parentID: String?) async throws -> Place
     /// Changes only the name; everything else stored about the container stays.
     func renamePlace(id: String, name: String) async throws
+    /// Puts a container with all its contents into another one, or at the top level. Must refuse to put it inside itself.
+    func movePlace(id: String, parentID: String?) async throws
 
     func tags() async throws -> [Tag]
     func createTag(name: String) async throws -> Tag

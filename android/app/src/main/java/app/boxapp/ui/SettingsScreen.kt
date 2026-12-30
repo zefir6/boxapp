@@ -41,6 +41,7 @@ import app.boxapp.ai.AIProvider
 import app.boxapp.core.isCancelled
 import app.boxapp.core.text
 import app.boxapp.store.AppSettings
+import app.boxapp.store.Tab
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 
@@ -60,7 +61,11 @@ fun SettingsScreen() {
         Column(Modifier.padding(padding).imePadding().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
             ServerSection()
             AISection()
-            if (store.settings.isConnected) SyncSection()
+            if (store.settings.isConnected) {
+                SectionTitle("Start")
+                Dropdown("Open the app with", Tab.entries - Tab.Settings, store.settings.startTab, { it.name }) { store.settings.startTab = it }
+                SyncSection()
+            }
         }
     }
 }

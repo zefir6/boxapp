@@ -124,7 +124,7 @@ struct HomeboxIntegrationTests {
     }
 
     /// Homebox clears whatever an update leaves out, so compare the whole record.
-    @Test func renameKeepsEverythingElse() async throws {
+    @Test func editsKeepEverythingElse() async throws {
         func call(_ method: String, _ id: String, _ body: [String: Any]? = nil) async throws -> [String: Any] {
             var request = URLRequest(url: backend.baseURL.appending(path: "api/v1/entities/" + id))
             request.httpMethod = method
@@ -147,8 +147,10 @@ struct HomeboxIntegrationTests {
 
         func comparable(_ entity: [String: Any]) -> NSDictionary {
             var entity = entity
-            entity["name"] = nil; entity["updatedAt"] = nil
+            for key in ["name", "updatedAt", "parent", "location"] { entity[key] = nil }
             entity["fields"] = (entity["fields"] as? [[String: Any]])?.map { "\($0["name"] ?? "") \($0["textValue"] ?? "")" }
+            // Homebox adds a thumbnail to the photo a little later.
+            entity["attachments"] = (entity["attachments"] as? [[String: Any]])?.map { "\($0["id"] ?? "") \($0["title"] ?? "") \($0["primary"] ?? "")" }
             return entity as NSDictionary
         }
         let before = try await call("GET", box.id)
@@ -159,6 +161,17 @@ struct HomeboxIntegrationTests {
         #expect(comparable(after) == comparable(before))
         let places = try await backend.places()
         #expect(places.contains(Place(id: box.id, name: "Po ł", parentID: garage.id)) && places.contains(child))
+
+        try await backend.movePlace(id: box.id, parentID: nil)
+        #expect(try await backend.places().contains(Place(id: box.id, name: "Po ł", parentID: nil)))
+        // Homebox itself would accept these and lose sight of the containers.
+        await #expect(throws: AppError.self) { try await backend.movePlace(id: box.id, parentID: child.id) }
+        await #expect(throws: AppError.self) { try await backend.movePlace(id: box.id, parentID: box.id) }
+        try await backend.movePlace(id: box.id, parentID: garage.id)
+        let moved = try await backend.places()
+        #expect(moved.contains(Place(id: box.id, name: "Po ł", parentID: garage.id)) && moved.contains(child))
+        #expect(comparable(try await call("GET", box.id)) == comparable(before))
+        await #expect(throws: HTTPError.self) { try await backend.movePlace(id: box.id, parentID: UUID().uuidString) }
         await #expect(throws: HTTPError.self) { try await backend.renamePlace(id: UUID().uuidString, name: "x") }
     }
 

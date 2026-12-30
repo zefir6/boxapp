@@ -83,7 +83,7 @@ class ServerTest {
     }
 
     /** Homebox clears whatever an update leaves out, so compare the whole record. */
-    @Test fun renameKeepsEverythingElse() = runBlocking {
+    @Test fun editsKeepEverythingElse() = runBlocking {
         val backend = HomeboxBackend(env("TEST_HOMEBOX_URL"), env("TEST_HOMEBOX_API"))
         suspend fun call(id: String, put: String? = null): JsonObject {
             val request = Request.Builder().url(env("TEST_HOMEBOX_URL") + "/api/v1/entities/$id").header("Authorization", "Bearer " + env("TEST_HOMEBOX_API"))
@@ -101,8 +101,11 @@ class ServerTest {
         val child = backend.createPlace("Inner", box.id)
         backend.uploadPhoto(jpeg, "box.jpg", box.id, true)
 
-        fun comparable(entity: JsonObject) = entity - setOf("name", "updatedAt", "fields") to
-            entity["fields"]!!.jsonArray.map { it.jsonObject["name"] to it.jsonObject["textValue"] }
+        fun comparable(entity: JsonObject) = entity - setOf("name", "updatedAt", "fields", "parent", "location", "attachments") to listOf(
+            entity["fields"]!!.jsonArray.map { it.jsonObject["name"] to it.jsonObject["textValue"] },
+            // Homebox adds a thumbnail to the photo a little later.
+            entity["attachments"]!!.jsonArray.map { photo -> listOf("id", "title", "primary").map { photo.jsonObject[it] } },
+        )
         val before = call(box.id)
         assertEquals(listOf(1, 1, 1), listOf("fields", "attachments", "tags").map { before[it]!!.jsonArray.size })
         backend.renamePlace(box.id, "Po ł")
@@ -110,6 +113,16 @@ class ServerTest {
         assertEquals("Po ł", after["name"]!!.jsonPrimitive.content)
         assertEquals(comparable(before), comparable(after))
         assertTrue(backend.places().containsAll(listOf(Place(box.id, "Po ł", garage.id), child)))
+
+        backend.movePlace(box.id, null)
+        assertTrue(Place(box.id, "Po ł") in backend.places())
+        // Homebox itself would accept these and lose sight of the containers.
+        assertFails<AppError> { backend.movePlace(box.id, child.id) }
+        assertFails<AppError> { backend.movePlace(box.id, box.id) }
+        backend.movePlace(box.id, garage.id)
+        assertTrue(backend.places().containsAll(listOf(Place(box.id, "Po ł", garage.id), child)))
+        assertEquals(comparable(before), comparable(call(box.id)))
+        assertFails<HttpError> { backend.movePlace(box.id, UUID.randomUUID().toString()) }
         assertFails<HttpError> { backend.renamePlace(UUID.randomUUID().toString(), "x") }
         Unit
     }

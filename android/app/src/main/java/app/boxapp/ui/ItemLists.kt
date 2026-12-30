@@ -1,7 +1,9 @@
 package app.boxapp.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +17,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddAPhoto
 import androidx.compose.material.icons.rounded.Edit
@@ -53,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import app.boxapp.backend.InventoryBackend
 import app.boxapp.core.ItemFilter
 import app.boxapp.core.ItemOrder
+import app.boxapp.core.Place
 import app.boxapp.core.RemoteItem
 import app.boxapp.core.RemoteItemDetail
 import app.boxapp.core.isCancelled
@@ -180,13 +184,14 @@ fun BrowseScreen(state: BrowseState, startCapture: () -> Unit) {
     val place = store.place(page.placeID)
     var creating by remember { mutableStateOf(false) }
     var showLabels by remember { mutableStateOf(false) }
-    var renaming by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf<Place?>(null) }
+    var moving by remember { mutableStateOf<Place?>(null) }
     Scaffold(topBar = {
         TopAppBar(
             { Text(place?.name ?: "Browse", maxLines = 1, overflow = TextOverflow.Ellipsis) },
             navigationIcon = { if (state.pages.size > 1) IconButton(::back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") } },
             actions = {
-                if (place != null) IconButton({ renaming = true }) { Icon(Icons.Rounded.Edit, "Rename") }
+                if (place != null) IconButton({ renaming = place }) { Icon(Icons.Rounded.Edit, "Rename") }
                 IconButton({ showLabels = true }) { Icon(Icons.Rounded.QrCode2, if (page.placeID == null) "QR labels" else "QR label") }
                 if (place != null) IconButton({ store.selectPlace(place.id); startCapture() }) { Icon(Icons.Rounded.AddAPhoto, "Add items here") }
             },
@@ -194,9 +199,16 @@ fun BrowseScreen(state: BrowseState, startCapture: () -> Unit) {
     }) { padding ->
         Refreshable(Modifier.padding(padding), { page.pager = ItemPager(ItemFilter(placeID = place?.id)) }) {
             LazyColumn(Modifier.fillMaxSize(), page.list) {
+                if (place != null) item {
+                    ListRow(
+                        { Text("Inside") }, Modifier.clickable { moving = place }.testTag("movePlace"),
+                        supportingContent = { Text(place.parentID?.let(store::path) ?: "Top level") },
+                        trailingContent = { Icon(Icons.AutoMirrored.Rounded.DriveFileMove, "Move") },
+                    )
+                }
                 if (page.placeID != null) item { SectionTitle("Containers") }
                 items(store.children(page.placeID), key = { it.id }) {
-                    ListRow({ Text(it.name) }, Modifier.clickable { state.pages += BrowsePage(it.id) }, leadingContent = { Icon(Icons.Rounded.Inventory2, null) })
+                    ContainerRow(it, { state.pages += BrowsePage(it.id) }, { moving = it }, { renaming = it })
                 }
                 item { ListRow({ Text("New container") }, Modifier.clickable { creating = true }, leadingContent = { Icon(Icons.Rounded.Add, null) }) }
                 if (place != null && !place.isLocal) {
@@ -207,8 +219,29 @@ fun BrowseScreen(state: BrowseState, startCapture: () -> Unit) {
         }
     }
     if (creating) NewPlaceScreen("", place?.id, { creating = false })
-    if (renaming && place != null) RenameDialog(place.name, { renaming = false }) { store.renamePlace(place.id, it) }
+    renaming?.let { target -> RenameDialog(target.name, { renaming = null }) { store.renamePlace(target.id, it) } }
+    moving?.let { target ->
+        PlacePicker(
+            target.parentID, { moving = null }, "Move “${target.name}” into", excluding = target.id,
+            onTopLevel = { store.movePlace(target.id, null) },
+        ) { store.movePlace(target.id, it) }
+    }
     if (showLabels) page.placeID.let { if (it == null) LabelSelectionScreen { showLabels = false } else LabelsScreen(listOf(it)) { showLabels = false } }
+}
+
+/** Opens on tap; a long press offers to move or rename. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ContainerRow(place: Place, open: () -> Unit, move: () -> Unit, rename: () -> Unit) = Box {
+    var menu by remember { mutableStateOf(false) }
+    ListRow(
+        { Text(place.name) }, Modifier.combinedClickable(onLongClickLabel = "Move or rename", onLongClick = { menu = true }, onClick = open),
+        leadingContent = { Icon(Icons.Rounded.Inventory2, null) },
+    )
+    DropdownMenu(menu, { menu = false }) {
+        DropdownMenuItem({ Text("Move") }, { menu = false; move() }, leadingIcon = { Icon(Icons.AutoMirrored.Rounded.DriveFileMove, null) })
+        DropdownMenuItem({ Text("Rename") }, { menu = false; rename() }, leadingIcon = { Icon(Icons.Rounded.Edit, null) })
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

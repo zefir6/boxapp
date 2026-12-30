@@ -5,9 +5,11 @@ import app.boxapp.ai.Suggestion
 import app.boxapp.core.AppError
 import app.boxapp.core.Draft
 import app.boxapp.core.Draft.Phase
+import app.boxapp.core.MemoryPrefs
 import app.boxapp.core.Place
 import app.boxapp.store.AppStore
 import app.boxapp.store.PhotoStore
+import app.boxapp.store.Tab
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
@@ -150,6 +152,71 @@ class StoreTest {
         val box = store.createPlace("Box", null)
         wait("rename") { server.placesList.map { it.name } == listOf("Garage", "Crate") }
         assertEquals("Crate", store.place(box.id)?.name)
+    }
+
+    private fun serverHas(vararg places: Place) { server.placesList.clear(); server.placesList += places }
+
+    @Test fun offlineMovesSyncAfterRestart() = test {
+        serverHas(Place("a", "A"), Place("b", "B", "a"), Place("c", "C", "b"), Place("d", "D"))
+        var store = makeStore()
+        store.sync()
+        store.movePlace("a", "c") // would be inside itself
+        store.movePlace("a", "a")
+        assertEquals("A › B › C", store.path("c"))
+        assertFalse(store.hasWaitingWork)
+
+        server.offline = true
+        val box = store.createPlace("Box", "a")
+        val shelf = store.createPlace("Shelf", null)
+        store.movePlace(box.id, shelf.id) // now the later one has to be created first
+        store.movePlace("d", box.id)
+        // Turn the nesting inside out; sent in another order this would form a loop.
+        store.movePlace("c", null); store.movePlace("b", "c"); store.movePlace("a", "b")
+        wait("failed sync") { store.syncError != null && !store.isSyncing }
+        store = makeStore()
+        assertEquals(listOf("C › B › A", "Shelf › Box › D"), listOf("a", "d").map(store::path))
+        server.offline = false
+        store.sync()
+        assertNull(store.syncError)
+        assertFalse(store.hasWaitingWork)
+        assertEquals(listOf("c", "b", "a"), server.moves - "d")
+        store = makeStore()
+        store.sync()
+        assertEquals(listOf("C › B › A", "Shelf › Box › D"), listOf("a", "d").map(store::path))
+    }
+
+    @Test fun refusedMoveGoesBackButOthersContinue() = test {
+        serverHas(Place("a", "A"), Place("b", "B"), Place("c", "C"))
+        val store = makeStore()
+        store.sync()
+        server.offline = true
+        store.movePlace("a", "b")
+        store.movePlace("c", "b")
+        store.renamePlace("c", "C2")
+        wait("failed sync") { store.syncError != null && !store.isSyncing }
+        serverHas(Place("a", "A"), Place("b", "B", "a"), Place("c", "C")) // meanwhile someone else put B into A
+        server.offline = false
+        store.sync()
+        assertTrue("“A”" in store.syncError!!)
+        assertEquals("A › B › C2", store.path("c"))
+        assertFalse(store.hasWaitingWork)
+    }
+
+    @Test fun moveWhileContainerIsBeingCreated() = test {
+        val store = makeStore()
+        store.sync()
+        server.whileCreatingPlace = { store.movePlace(store.state.pendingPlaces.first().id, null) }
+        val box = store.createPlace("Box", "p1")
+        wait("move") { server.moves.size == 1 }
+        assertEquals("Box", store.path(box.id))
+        assertNull(server.placesList.last().parentID)
+    }
+
+    @Test fun startTabIsRemembered() {
+        val prefs = MemoryPrefs()
+        assertEquals(Tab.Capture, settings(prefs).startTab)
+        settings(prefs).startTab = Tab.Browse
+        assertEquals(Tab.Browse, settings(prefs).startTab)
     }
 
     @Test fun lostCreateResponseDoesNotDuplicate() = test {

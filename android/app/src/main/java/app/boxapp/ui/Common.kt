@@ -43,6 +43,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -115,7 +116,7 @@ fun FullScreen(title: String, onClose: () -> Unit, actions: @Composable RowScope
             Modifier.fillMaxSize().imePadding(),
             topBar = {
                 TopAppBar(
-                    title = { Text(title) }, actions = actions,
+                    title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) }, actions = actions,
                     navigationIcon = { IconButton(onClose) { Icon(Icons.Rounded.Close, "Close") } },
                 )
             },

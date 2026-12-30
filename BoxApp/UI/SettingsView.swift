@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @Environment(AppStore.self) private var store
+    @AppStorage(AppTab.startKey) private var startTab = AppTab.capture
     @State private var kind = BackendKind.homebox
     @State private var url = ""
     @State private var token = ""
@@ -46,6 +47,12 @@ struct SettingsView: View {
                 Text(settings.aiProvider.privacyNote + " Without a key nothing is sent and you fill in the details yourself.")
             }
             if settings.isConnected {
+                Section {
+                    Picker("Open the app with", selection: $startTab) {
+                        ForEach([AppTab.capture, .inbox, .items, .browse], id: \.self) { Text($0.rawValue.capitalized).tag($0) }
+                    }
+                    .accessibilityIdentifier("startTab")
+                }
                 Section("Sync") {
                     LabeledContent("Last sync") {
                         if let date = store.state.lastSync { Text(date, format: .relative(presentation: .named)) } else { Text("Never") }

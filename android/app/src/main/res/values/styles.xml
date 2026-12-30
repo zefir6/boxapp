@@ -1,4 +1,4 @@
 <resources>
     <style name="App" parent="android:Theme.Material.Light.NoActionBar" />
-    <color name="icon_background">#2962D9</color>
+    <color name="icon_background">#3F7BF0</color>
 </resources>

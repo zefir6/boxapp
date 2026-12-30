@@ -48,6 +48,8 @@ class AppStore(
         val pendingPlaces: List<Place> = emptyList(),
         /** New names by server id, not yet sent. */
         val renames: Map<String, String> = emptyMap(),
+        /** New parents by server id, not yet sent; empty for the top level. */
+        val moves: Map<String, String> = emptyMap(),
         val tags: List<Tag> = emptyList(),
         val drafts: List<Draft> = emptyList(),
         val captured: List<String> = emptyList(),
@@ -57,8 +59,18 @@ class AppStore(
         /** Milliseconds since 1970. */
         val lastSync: Long? = null,
     ) {
-        /** Shows names the server does not know yet. */
-        fun withRenames() = copy(places = places.map { it.copy(name = renames[it.id] ?: it.name) })
+        /** Shows names and places the server does not know yet. */
+        fun withEdits() = copy(places = places.map {
+            it.copy(name = renames[it.id] ?: it.name, parentID = if (it.id in moves) moves[it.id]!!.ifEmpty { null } else it.parentID)
+        })
+
+        /** The container and everything it is in, from the inside out. */
+        fun chain(id: String?): Set<String> {
+            val result = LinkedHashSet<String>()
+            var next = id
+            while (next != null && result.add(next)) next = (places + pendingPlaces).firstOrNull { it.id == next }?.parentID
+            return result
+        }
     }
 
     private var current by mutableStateOf(State())
@@ -102,7 +114,7 @@ class AppStore(
     }
 
     /** Something could go on without the user, given a connection. */
-    val hasWaitingWork get() = state.pendingPlaces.isNotEmpty() || state.renames.isNotEmpty() || state.drafts.any { it.phase == Phase.Recognizing || it.phase == Phase.Queued }
+    val hasWaitingWork get() = state.pendingPlaces.isNotEmpty() || state.renames.isNotEmpty() || state.moves.isNotEmpty() || state.drafts.any { it.phase == Phase.Recognizing || it.phase == Phase.Queued }
     val isBusy get() = isSyncing || recognizing.isNotEmpty()
 
     // Places
@@ -164,7 +176,20 @@ class AppStore(
         val name = to.trim().clipped(255)
         val place = place(id)?.takeIf { name.isNotEmpty() && it.name != name } ?: return
         state = if (place.isLocal) state.copy(pendingPlaces = state.pendingPlaces.map { if (it.id == place.id) it.copy(name = name) else it })
-        else state.copy(renames = state.renames + (place.id to name)).withRenames()
+        else state.copy(renames = state.renames + (place.id to name)).withEdits()
+        scope.launch { sync() }
+    }
+
+    /** True for the container itself and everything it is in, directly or not. */
+    fun isInside(id: String?, container: String?) = container != null && resolve(container) in state.chain(id?.let(::resolve))
+
+    /** Moves a container with its contents, like [renamePlace]. Null means the top level. */
+    fun movePlace(id: String, to: String?) {
+        val parent = to?.let(::resolve)
+        val place = place(id) ?: return
+        if (place.parentID == parent || parent != null && place(parent) == null || isInside(parent, place.id)) return
+        state = if (place.isLocal) state.copy(pendingPlaces = state.pendingPlaces.map { if (it.id == place.id) it.copy(parentID = parent) else it })
+        else state.copy(moves = state.moves + (place.id to (parent ?: ""))).withEdits()
         scope.launch { sync() }
     }
 
@@ -312,7 +337,7 @@ class AppStore(
     /** Runs a sync, or joins the line if one is running. Leaving the screen that asked for it does not interrupt it. */
     suspend fun sync() = scope.launch { runSync() }.join()
 
-    /** Two-way: fetch places and tags, create new containers, upload saved drafts, rename containers. Requests made meanwhile trigger another round. */
+    /** Two-way: fetch places and tags, create new containers, upload saved drafts, move and rename containers. Requests made meanwhile trigger another round. */
     private suspend fun runSync() {
         syncRequested = true
         if (isSyncing) return
@@ -325,7 +350,7 @@ class AppStore(
                     pull(backend)
                     pushPlaces(backend)
                     pushDrafts(backend)
-                    pushRenames(backend)
+                    pushEdits(backend)
                     state = state.copy(lastSync = System.currentTimeMillis())
                     syncError = null
                 } catch (error: Exception) {
@@ -350,12 +375,14 @@ class AppStore(
             tags = tags.sortedWith(compareBy(NaturalOrder) { it.name }),
             currentPlaceID = state.currentPlaceID?.takeIf { it in known },
             recentPlaceIDs = state.recentPlaceIDs.filter { it in known },
-        ).withRenames()
+        ).withEdits()
     }
 
     private suspend fun pushPlaces(backend: InventoryBackend) {
         while (true) {
-            val pending = state.pendingPlaces.firstOrNull() ?: return
+            // Outer containers first; the order can change when they are moved before being sent.
+            val waiting = state.pendingPlaces.map { it.id }.toSet()
+            val pending = state.pendingPlaces.firstOrNull { it.parentID !in waiting } ?: state.pendingPlaces.firstOrNull() ?: return
             val parent = pending.parentID?.let(::resolve)
             // Same name in the same spot: an earlier attempt got through, or it already existed.
             val existing = state.places.firstOrNull { it.parentID == parent && it.name == pending.name }
@@ -366,39 +393,55 @@ class AppStore(
             } catch (error: HttpError) {
                 if (error.status !in setOf(400, 404, 422)) throw error
                 // The parent vanished or the name was refused; don't block everything behind it.
-                state = state.copy(pendingPlaces = state.pendingPlaces.filter { it.id != pending.id })
+                state = state.copy(
+                    pendingPlaces = state.pendingPlaces.filter { it.id != pending.id }, moves = state.moves.filterValues { it != pending.id },
+                )
+                pull(backend) // containers that were to go inside return to where they are
                 throw AppError("Could not create container “${pending.name}”: ${error.text}")
             }
             resolvedIDs[pending.id] = created.id
             fun fix(id: String?) = if (id == pending.id) created.id else id
-            // Renamed while the server was creating it.
-            val newName = state.pendingPlaces.firstOrNull { it.id == pending.id }?.name?.takeIf { it != pending.name }
+            // Renamed or moved while the server was creating it.
+            val latest = state.pendingPlaces.firstOrNull { it.id == pending.id } ?: pending
             state = state.copy(
-                renames = if (newName != null) state.renames + (created.id to newName) else state.renames,
+                renames = if (latest.name != pending.name) state.renames + (created.id to latest.name) else state.renames,
+                moves = state.moves.mapValues { if (it.value == pending.id) created.id else it.value } +
+                    if (latest.parentID != pending.parentID) mapOf(created.id to (latest.parentID ?: "")) else emptyMap(),
                 places = if (existing == null) state.places + created else state.places,
                 pendingPlaces = state.pendingPlaces.filter { it.id != pending.id }.map { it.copy(parentID = fix(it.parentID)) },
                 drafts = state.drafts.map { it.copy(placeID = fix(it.placeID)) },
                 currentPlaceID = fix(state.currentPlaceID),
                 recentPlaceIDs = state.recentPlaceIDs.mapNotNull(::fix),
-            ).withRenames()
+            ).withEdits()
         }
     }
 
-    private suspend fun pushRenames(backend: InventoryBackend) {
-        while (true) {
-            val (id, name) = state.renames.entries.firstOrNull() ?: return
-            val refusal = try { backend.renamePlace(id, name); null } catch (error: Exception) {
-                if (error.isConnectivity || error.isAccessDenied || error.isCancelled) throw error
-                error
-            }
-            // Keep a newer name typed meanwhile; it is sent next.
-            if (state.renames[id] == name) state = state.copy(renames = state.renames - id)
-            if (refusal != null) {
-                pull(backend) // back to the name the server has
-                throw AppError("Could not rename container to “$name”: ${refusal.text}")
-            }
-            uploadedCount++
+    /** Sends moves and renames. One that is refused does not hold up the others. */
+    private suspend fun pushEdits(backend: InventoryBackend) {
+        var refusal: AppError? = null
+        suspend fun send(what: String, request: suspend () -> Unit) = try { request(); true } catch (error: Exception) {
+            if (error.isConnectivity || error.isAccessDenied || error.isCancelled) throw error
+            refusal = AppError("Could not $what: ${error.text}")
+            false
         }
+        while (true) {
+            // Outermost first: then everything above the destination is already in its final place, so no step can form a loop.
+            val (id, parent) = state.moves.entries.minByOrNull { state.chain(it.key).size } ?: break
+            val sent = send("move container “${place(id)?.name ?: ""}”") {
+                if (parent.startsWith(Place.LOCAL_PREFIX)) throw AppError("The other container could not be created")
+                backend.movePlace(id, parent.ifEmpty { null })
+            }
+            // Keep a newer choice made meanwhile; it is sent next.
+            if (state.moves[id] == parent) state = state.copy(moves = state.moves - id)
+            if (!sent) pull(backend) // back to where the server has it
+        }
+        while (true) {
+            val (id, name) = state.renames.entries.firstOrNull() ?: break
+            val sent = send("rename container to “$name”") { backend.renamePlace(id, name) }
+            if (state.renames[id] == name) state = state.copy(renames = state.renames - id)
+            if (sent) uploadedCount++ else pull(backend)
+        }
+        refusal?.let { throw it }
     }
 
     private suspend fun pushDrafts(backend: InventoryBackend) {

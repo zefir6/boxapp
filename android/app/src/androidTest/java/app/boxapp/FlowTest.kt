@@ -17,12 +17,15 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.performTouchInput
 import androidx.lifecycle.Lifecycle
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
 import app.boxapp.ai.ItemRecognizer
 import app.boxapp.core.Draft
 import app.boxapp.core.ItemFilter
+import app.boxapp.store.Tab
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -54,6 +57,7 @@ class FlowTest {
                     "HOMEBOX_URL" to url!!, "HOMEBOX_API" to arguments.getString("homeboxKey")!!,
                     "ANTHROPIC_API_KEY" to "test", "AI_BASE_URL" to arguments.getString("aiURL")!!,
                 ), replacing = true)
+                app.store.settings.startTab = Tab.Items
             }
         }
     }
@@ -71,8 +75,7 @@ class FlowTest {
     private fun tab(name: String) = compose.onNodeWithTag("tab$name").performClick()
 
     @Test fun captureReviewSave() {
-        // Open the list first, so that it has to notice the new item by itself later.
-        tab("Items")
+        // Starts with the list, as chosen above; it has to notice the new item by itself later.
         compose.onNodeWithTag("itemOptions").assertExists()
         tab("Capture")
 
@@ -141,7 +144,21 @@ class FlowTest {
         waitFor(renamed)
         compose.waitUntil(10_000) { app.store.state.renames.isEmpty() && !app.store.isSyncing }
         assertEquals(null, app.store.syncError)
+
+        compose.onNodeWithTag("movePlace").performClick()
+        waitFor("Top level")
+        shot("9c-move")
+        compose.onAllNodesWithText("Garage").onFirst().performClick()
+        compose.waitUntilDoesNotExist(isDialog(), 5_000)
+        compose.waitUntil(10_000) { app.store.state.moves.isEmpty() && !app.store.isSyncing }
+        assertEquals("Garage › $renamed", app.store.path(app.store.places.first { it.name == renamed }.id))
+        shot("9d-moved")
         compose.onNodeWithContentDescription("Back").performClick()
+        assertEquals(0, compose.onAllNodesWithText(renamed).fetchSemanticsNodes().size)
+        compose.onNodeWithText("Garage").performTouchInput { longClick() }
+        waitFor("Rename")
+        shot("9e-menu")
+        instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
         compose.onNodeWithContentDescription("QR labels").performClick()
         compose.onNodeWithText("Select all").performClick()
         compose.onNodeWithText("Next").performClick()

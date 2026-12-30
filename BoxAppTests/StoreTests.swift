@@ -17,6 +17,7 @@ actor FakeBackend {
     var failPhotoNumber: Int?
     var rejectCreate = false
     var rejectRename = false
+    var moves: [String] = []
     var whileCreatingPlace: (@Sendable () async -> Void)?
     private var uploads = 0
 
@@ -49,6 +50,20 @@ actor FakeBackend {
         guard let index = placesList.firstIndex(where: { $0.id == id }) else { throw HTTPError(status: 404, message: "Not Found") }
         placesList[index].name = name
     }
+    /// Refuses loops like the real backend does.
+    func movePlace(_ id: String, _ parent: String?) throws {
+        try check()
+        guard let index = placesList.firstIndex(where: { $0.id == id }) else { throw HTTPError(status: 404, message: "Not Found") }
+        var next = parent
+        while let current = next {
+            if current == id { throw AppError("Loop") }
+            guard let found = placesList.first(where: { $0.id == current }) else { throw HTTPError(status: 404, message: "Not Found") }
+            next = found.parentID
+        }
+        placesList[index].parentID = parent
+        moves.append(id)
+    }
+    func set(places: [Place]) { placesList = places }
     func addTag(_ name: String) throws -> Tag {
         try check()
         let tag = Tag(id: "t\(tagsList.count + 1)", name: name)
@@ -69,6 +84,7 @@ struct FakeClient: InventoryBackend {
     func places() async throws -> [Place] { try await server.check(); return await server.placesList }
     func createPlace(name: String, parentID: String?) async throws -> Place { try await server.addPlace(name, parentID) }
     func renamePlace(id: String, name: String) async throws { try await server.renamePlace(id, name) }
+    func movePlace(id: String, parentID: String?) async throws { try await server.movePlace(id, parentID) }
     func tags() async throws -> [Tag] { try await server.check(); return await server.tagsList }
     func createTag(name: String) async throws -> Tag { try await server.addTag(name) }
     func createItem(_ item: NewItem) async throws -> String { try await server.create(item) }
@@ -225,11 +241,68 @@ struct StoreTests {
         #expect(store.place(box.id)?.name == "Crate")
     }
 
+    @Test func offlineMovesSyncAfterRestart() async throws {
+        await server.set(places: [Place(id: "a", name: "A"), Place(id: "b", name: "B", parentID: "a"), Place(id: "c", name: "C", parentID: "b"),
+                                  Place(id: "d", name: "D")])
+        var store = makeStore()
+        await store.sync()
+        store.movePlace("a", to: "c") // would be inside itself
+        store.movePlace("a", to: "a")
+        #expect(store.path("c") == "A › B › C" && store.state.moves == nil)
+
+        await server.set(offline: true)
+        let box = store.createPlace(name: "Box", parentID: "a")
+        let shelf = store.createPlace(name: "Shelf", parentID: nil)
+        store.movePlace(box.id, to: shelf.id) // now the later one has to be created first
+        store.movePlace("d", to: box.id)
+        // Turn the nesting inside out; sent in another order this would form a loop.
+        store.movePlace("c", to: nil); store.movePlace("b", to: "c"); store.movePlace("a", to: "b")
+        try await wait("failed sync") { store.syncError != nil && !store.isSyncing }
+        store = makeStore()
+        #expect(store.path("a") == "C › B › A" && store.path("d") == "Shelf › Box › D")
+        await server.set(offline: false)
+        await store.sync()
+        #expect(store.syncError == nil && store.state.moves?.isEmpty == true)
+        #expect(await server.moves.filter { $0 != "d" } == ["c", "b", "a"])
+        store = makeStore()
+        await store.sync()
+        #expect(store.path("a") == "C › B › A" && store.path("d") == "Shelf › Box › D")
+    }
+
+    @Test func refusedMoveGoesBackButOthersContinue() async throws {
+        await server.set(places: [Place(id: "a", name: "A"), Place(id: "b", name: "B"), Place(id: "c", name: "C")])
+        let store = makeStore()
+        await store.sync()
+        await server.set(offline: true)
+        store.movePlace("a", to: "b")
+        store.movePlace("c", to: "b")
+        store.renamePlace("c", to: "C2")
+        try await wait("failed sync") { store.syncError != nil && !store.isSyncing }
+        // Meanwhile someone else put B into A.
+        await server.set(places: [Place(id: "a", name: "A"), Place(id: "b", name: "B", parentID: "a"), Place(id: "c", name: "C")])
+        await server.set(offline: false)
+        await store.sync()
+        #expect(store.syncError?.contains("“A”") == true)
+        #expect(store.path("c") == "A › B › C2" && store.state.moves?.isEmpty == true)
+    }
+
+    @Test func moveWhileContainerIsBeingCreated() async throws {
+        let store = makeStore()
+        await store.sync()
+        await server.set(whileCreatingPlace: { @MainActor in
+            if let pending = store.state.pendingPlaces.first { store.movePlace(pending.id, to: nil) }
+        })
+        let box = store.createPlace(name: "Box", parentID: "p1")
+        try await wait("move") { await server.moves.count == 1 }
+        #expect(store.path(box.id) == "Box")
+        #expect(await server.placesList.last?.parentID == nil)
+    }
+
     @Test func loadsStateOfEarlierVersion() throws {
         var old = AppStore.State()
         old.places = [Place(id: "p1", name: "Garage", parentID: nil)]
         let data = try JSONEncoder().encode(old)
-        #expect(!String(decoding: data, as: UTF8.self).contains("renames")) // so this is what earlier versions wrote
+        #expect(!String(decoding: data, as: UTF8.self).contains("renames") && !String(decoding: data, as: UTF8.self).contains("moves")) // so this is what earlier versions wrote
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try data.write(to: directory.appending(path: "state.json"))
         #expect(makeStore().place("p1")?.name == "Garage")

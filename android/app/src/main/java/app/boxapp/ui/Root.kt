@@ -26,15 +26,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import app.boxapp.store.Tab
 
-private enum class Tab(val title: String, val icon: ImageVector) {
-    Capture("Capture", Icons.Rounded.PhotoCamera),
-    Inbox("Inbox", Icons.Rounded.Inbox),
-    Items("Items", Icons.AutoMirrored.Rounded.List),
-    Browse("Browse", Icons.Rounded.Inventory2),
-    Settings("Settings", Icons.Rounded.Settings),
+private val Tab.icon get() = when (this) {
+    Tab.Capture -> Icons.Rounded.PhotoCamera
+    Tab.Inbox -> Icons.Rounded.Inbox
+    Tab.Items -> Icons.AutoMirrored.Rounded.List
+    Tab.Browse -> Icons.Rounded.Inventory2
+    Tab.Settings -> Icons.Rounded.Settings
 }
 
 @Composable
@@ -42,17 +42,17 @@ fun Root() {
     val store = LocalStore.current
     if (!store.settings.isConnected) return SettingsScreen()
 
-    var tab by rememberSaveable { mutableStateOf(Tab.Capture) }
+    var tab by rememberSaveable { mutableStateOf(store.settings.startTab) }
     // Kept here so that switching tabs does not lose the place in a list.
     val items = remember { ItemsState() }
     val browse = remember { BrowseState() }
-    BackHandler(tab != Tab.Capture) { tab = Tab.Capture }
+    BackHandler(tab != store.settings.startTab) { tab = store.settings.startTab }
     Scaffold(
         contentWindowInsets = WindowInsets(0),
         bottomBar = {
             NavigationBar {
                 for (entry in Tab.entries) NavigationBarItem(
-                    selected = tab == entry, onClick = { tab = entry }, label = { Text(entry.title) }, modifier = Modifier.testTag("tab${entry.name}"),
+                    selected = tab == entry, onClick = { tab = entry }, label = { Text(entry.name) }, modifier = Modifier.testTag("tab${entry.name}"),
                     icon = {
                         val count = if (entry == Tab.Inbox) store.state.drafts.size else 0
                         BadgedBox({ if (count > 0) Badge { Text("$count") } }) { Icon(entry.icon, null) }

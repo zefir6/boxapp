@@ -26,14 +26,27 @@ private struct PlaceContents: View {
     @State private var creating: NewPlace?
     @State private var showLabels = false
     @State private var refresh = 0
-    @State private var renaming = false
+    @State private var renaming: Place?
+    @State private var moving: Place?
     @State private var newName = ""
 
     var body: some View {
         List {
+            if let place = store.place(placeID) {
+                Button { moving = place } label: {
+                    LabeledContent {
+                        Text(place.parentID == nil ? "Top level" : store.path(place.parentID)).foregroundStyle(Color.accentColor)
+                    } label: { Text("Inside").foregroundStyle(Color.primary) }
+                }
+                .accessibilityIdentifier("movePlace").accessibilityHint("Moves this container")
+            }
             Section(placeID == nil ? "" : "Containers") {
                 ForEach(store.children(of: placeID)) { place in
                     NavigationLink(value: place) { Label(place.name, systemImage: "shippingbox") }
+                        .contextMenu {
+                            Button("Move", systemImage: "folder") { moving = place }
+                            Button("Rename", systemImage: "pencil") { rename(place) }
+                        }
                 }
                 Button("New container", systemImage: "plus") { creating = NewPlace(name: "", parentID: placeID.map(store.resolve)) }
             }
@@ -49,18 +62,22 @@ private struct PlaceContents: View {
             }
             if let place = store.place(placeID) {
                 ToolbarItem(placement: .primaryAction) {
-                    Button("Rename", systemImage: "pencil") { newName = place.name; renaming = true }
+                    Button("Rename", systemImage: "pencil") { rename(place) }
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Button("Add items here", systemImage: "camera") { store.selectPlace(place.id); startCapture() }
                 }
             }
         }
-        .alert("Rename container", isPresented: $renaming) {
+        .alert("Rename container", isPresented: Binding { renaming != nil } set: { if !$0 { renaming = nil } }, presenting: renaming) { place in
             TextField("Name", text: $newName)
             Button("Cancel", role: .cancel) {}
-            Button("Save") { if let placeID { store.renamePlace(placeID, to: newName) } }
-        } message: { Text("Printed QR labels keep working, but show the old name.") }
+            Button("Save") { store.renamePlace(place.id, to: newName) }
+        } message: { _ in Text("Printed QR labels keep working, but show the old name.") }
+        .sheet(item: $moving) { place in
+            PlacePicker(selection: place.parentID, title: "Move “\(place.name)” into", excluding: place.id,
+                        onTopLevel: { store.movePlace(place.id, to: nil) }) { store.movePlace(place.id, to: $0) }
+        }
         .sheet(item: $creating) { NewPlaceSheet(new: $0) }
         .sheet(isPresented: $showLabels) {
             if let placeID {
@@ -70,6 +87,11 @@ private struct PlaceContents: View {
                 }
             } else { LabelSelectionView() }
         }
+    }
+
+    private func rename(_ place: Place) {
+        newName = place.name
+        renaming = place
     }
 }
 

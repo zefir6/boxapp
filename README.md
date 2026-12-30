@@ -41,7 +41,10 @@ Release builds never include it; enter the details under Settings.
 3. **Sync**: containers and categories are fetched, new containers and items are uploaded. Everything is stored on the
    phone first, so it works offline, and interrupted uploads resume without duplicates.
 4. **Items**: everything on the server, newest first; search, sort by name, or show one category. **Browse** goes through
-   it container by container; the pencil there renames one, also offline.
+   it container by container. Tap *Inside* to move a container with its contents, or the pencil to rename it; on the
+   list, press and hold one for the same. Both work offline too.
+
+*Settings › Open the app with* picks the first screen.
 
 **QR labels**: switch on *Make a QR label* when creating a container, or tap the QR button in Browse for one or many
 containers. Print them on A4 or a label printer, or share the PDF. The code is the container's Homebox address, so the
@@ -67,3 +70,7 @@ The SDK (MIT, 29 MB) is downloaded at build time by `scripts/fetch-privatemode.s
 
 `./scripts/test.sh` (iOS) and `./scripts/test-android.sh` run everything against a disposable Homebox in Docker and a fake AI. They never touch the server in `.env`.
 With `PRIVATEMODE_API_KEY` set in the environment it also tests real attestation and recognition.
+
+## Icon
+
+`scripts/make-icons.py` draws the iOS and Android icons from `BoxAPP-2.svg`. Run it after changing the logo.

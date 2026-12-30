@@ -5,23 +5,41 @@ struct PlacePicker: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     let selection: String?
+    var title = "Container"
+    /// Not offered, and neither is anything in it.
+    var excluding: String?
+    /// Offers the top level too, when set.
+    var onTopLevel: (() -> Void)?
     let onSelect: (String) -> Void
 
     @State private var search = ""
     @State private var creating: NewPlace?
 
+    private func offered(_ place: Place) -> Bool { !store.isInside(place.id, excluding) }
+
     var body: some View {
+        let recent = store.recentPlaces.filter(offered)
+        let tree = store.placeTree.filter { offered($0.place) }
         NavigationStack {
             List {
                 if search.trimmed.isEmpty {
-                    if !store.recentPlaces.isEmpty {
-                        Section("Recent") { ForEach(store.recentPlaces) { row($0, title: store.path($0.id)) } }
+                    if let onTopLevel {
+                        Button { onTopLevel(); dismiss() } label: {
+                            HStack {
+                                Text("Top level").foregroundStyle(Color.primary)
+                                Spacer()
+                                if selection == nil { Image(systemName: "checkmark").foregroundStyle(.tint) }
+                            }
+                        }
+                    }
+                    if !recent.isEmpty {
+                        Section("Recent") { ForEach(recent) { row($0, title: store.path($0.id)) } }
                     }
                     Section("All containers") {
-                        ForEach(store.placeTree, id: \.place.id) { row($0.place, title: $0.place.name, depth: $0.depth) }
+                        ForEach(tree, id: \.place.id) { row($0.place, title: $0.place.name, depth: $0.depth) }
                     }
                 } else {
-                    ForEach(store.placeTree.map(\.place).filter { $0.name.localizedStandardContains(search.trimmed) }) {
+                    ForEach(tree.map(\.place).filter { $0.name.localizedStandardContains(search.trimmed) }) {
                         row($0, title: store.path($0.id))
                     }
                     Button { creating = NewPlace(name: search.trimmed, parentID: store.place(selection)?.id) } label: {
@@ -30,7 +48,7 @@ struct PlacePicker: View {
                 }
             }
             .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Find or create")
-            .navigationTitle("Container").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .primaryAction) {

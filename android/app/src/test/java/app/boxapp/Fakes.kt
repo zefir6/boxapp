@@ -3,6 +3,7 @@ package app.boxapp
 import app.boxapp.ai.PrivatemodeConnection
 import app.boxapp.ai.Suggestion
 import app.boxapp.backend.InventoryBackend
+import app.boxapp.core.AppError
 import app.boxapp.core.HttpError
 import app.boxapp.core.ItemFilter
 import app.boxapp.core.ItemPage
@@ -28,6 +29,7 @@ class FakeBackend : InventoryBackend {
     var failPhotoNumber: Int? = null
     var rejectCreate = false
     var rejectRename = false
+    val moves = mutableListOf<String>()
     var whileCreatingPlace: () -> Unit = {}
     private var uploads = 0
 
@@ -46,6 +48,19 @@ class FakeBackend : InventoryBackend {
         val index = placesList.indexOfFirst { it.id == id }
         if (index < 0) throw HttpError(404, "Not Found")
         placesList[index] = placesList[index].copy(name = name)
+    }
+    /** Refuses loops like the real backend does. */
+    override suspend fun movePlace(id: String, parentID: String?) {
+        check()
+        val index = placesList.indexOfFirst { it.id == id }
+        if (index < 0) throw HttpError(404, "Not Found")
+        var next = parentID
+        while (next != null) {
+            if (next == id) throw AppError("Loop")
+            next = (placesList.firstOrNull { it.id == next } ?: throw HttpError(404, "Not Found")).parentID
+        }
+        placesList[index] = placesList[index].copy(parentID = parentID)
+        moves += id
     }
     override suspend fun tags(): List<Tag> { check(); return tagsList.toList() }
     override suspend fun createTag(name: String): Tag { check(); return Tag("t${tagsList.size + 1}", name).also(tagsList::add) }
