@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; connect-src 'self' https:">
+<script>
+// Script files that do not load would otherwise go unnoticed.
+addEventListener('error', () => boxapp.postMessage(JSON.stringify({ started: false })), true);
+</script>
+<script type="module">
+import { PrivatemodeCore } from './privatemode-ai.js';
+
+let session = null;
+
+function connect(key) {
+  if (session?.key === key) return session.ready;
+  const core = new PrivatemodeCore({
+    apiKey: key, dangerouslyAllowBrowser: true, browserWasmURL: './privatemode.wasm', enableWasmLogging: false,
+  });
+  const current = { key };
+  current.ready = (async () => {
+    await core.verify();
+    await core.refreshSecret();
+    return core;
+  })().catch(error => {
+    if (session === current) session = null; // verify again next time
+    throw error;
+  });
+  session = current;
+  return current.ready;
+}
+
+/** Verifies once per key, then sends `body` if there is one. */
+async function call(key, body) {
+  let verifying = true;
+  try {
+    const core = await connect(key);
+    verifying = false;
+    if (body == null) return { result: '' };
+    const response = await core.chatCompletions(JSON.parse(body));
+    return { result: JSON.stringify(response.body) };
+  } catch (error) {
+    const message = String(error?.message ?? error);
+    const status = error?.status ?? Number(message.match(/status code: (\d{3})/)?.[1]);
+    return {
+      error: message, verifying, status: status || undefined,
+      network: /fetch\(\) failed|Load failed|Failed to fetch|NetworkError/.test(message),
+    };
+  }
+}
+
+boxapp.onmessage = async event => {
+  const { id, key, body } = JSON.parse(event.data);
+  boxapp.postMessage(JSON.stringify({ id, ...await call(key, body) }));
+};
+boxapp.postMessage(JSON.stringify({ started: true }));
+</script>

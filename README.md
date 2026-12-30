@@ -1,9 +1,11 @@
 # BoxApp
 
-iOS app for getting things into [Homebox](https://homebox.software) quickly: pick a container, keep shooting,
+iOS and Android app for getting things into [Homebox](https://homebox.software) quickly: pick a container, keep shooting,
 and let AI fill in names, descriptions and categories.
 
 ## Run it
+
+### iOS
 
 Needs Xcode and `brew install xcodegen`.
 
@@ -11,6 +13,18 @@ Needs Xcode and `brew install xcodegen`.
 echo 'DEVELOPMENT_TEAM = YOURTEAMID' > Config/Local.xcconfig   # only needed for a real iPhone
 xcodegen generate && open BoxApp.xcodeproj
 ```
+
+### Android
+
+Runs on Android 9 or newer. Building needs the Android SDK and Java 17.
+
+```sh
+cd android && ./gradlew installDebug   # phone connected, USB debugging on
+```
+
+Or open `android/` in Android Studio. `./gradlew assembleRelease` makes a small build, which you sign with your own key.
+
+### Keys
 
 Debug builds copy `.env` into the app to prefill the connection, so treat a Debug build as containing your keys.
 Release builds never include it; enter the details under Settings.
@@ -51,5 +65,5 @@ The SDK (MIT, 29 MB) is downloaded at build time by `scripts/fetch-privatemode.s
 
 ## Tests
 
-`./scripts/test.sh` runs everything against a disposable Homebox in Docker and a fake AI. It never touches the server in `.env`.
+`./scripts/test.sh` (iOS) and `./scripts/test-android.sh` run everything against a disposable Homebox in Docker and a fake AI. They never touch the server in `.env`.
 With `PRIVATEMODE_API_KEY` set in the environment it also tests real attestation and recognition.

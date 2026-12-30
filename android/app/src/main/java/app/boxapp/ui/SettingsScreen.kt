@@ -1,0 +1,170 @@
+package app.boxapp.ui
+
+import android.text.format.DateUtils
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedSecureTextField
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import app.boxapp.ai.AIProvider
+import app.boxapp.core.isCancelled
+import app.boxapp.core.text
+import app.boxapp.store.AppSettings
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
+
+private val wide = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+
+/** Outcome of checking a key: null while unknown. */
+private data class Outcome(val text: String, val failed: Boolean)
+
+@Composable
+private fun Outcome.Show() = Text(text, wide, color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsScreen() {
+    val store = LocalStore.current
+    Scaffold(topBar = { TopAppBar({ Text(if (store.settings.isConnected) "Settings" else "Welcome") }) }) { padding ->
+        Column(Modifier.padding(padding).imePadding().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+            ServerSection()
+            AISection()
+            if (store.settings.isConnected) SyncSection()
+        }
+    }
+}
+
+@Composable
+private fun ServerSection() {
+    val store = LocalStore.current
+    val settings = store.settings
+    val scope = rememberCoroutineScope()
+    var url by remember { mutableStateOf(settings.serverURL) }
+    var token by remember { mutableStateOf(settings.serverToken) }
+    var checking by remember { mutableStateOf(false) }
+    var outcome by remember { mutableStateOf<Outcome?>(null) }
+    val kind = settings.backendKind
+    val address = AppSettings.normalize(url)
+
+    fun connect() = scope.launch {
+        if (address == null) return@launch
+        checking = true
+        try {
+            outcome = Outcome("Connected to " + kind.make(address, token.trim()).verify(), false)
+            val sameServer = AppSettings.normalize(settings.serverURL) == address
+            settings.setConnection(kind, url, token)
+            if (sameServer) store.sync() else store.connectionChanged()
+        } catch (error: Exception) { if (error.isCancelled) throw error else outcome = Outcome(error.text, true) } finally { checking = false }
+    }
+
+    SectionTitle(kind.title)
+    OutlinedTextField(
+        url, { url = it }, wide, label = { Text("Server address") }, singleLine = true,
+        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri),
+    )
+    KeyField("API key", token) { token = it }
+    if (address?.startsWith("http://") == true) {
+        Text("This address uses http, so the API key is sent unencrypted. Use it only on a network you trust.", wide, style = MaterialTheme.typography.bodySmall)
+    }
+    Button({ connect() }, wide, enabled = !checking && token.isNotBlank() && address != null) {
+        Text(if (checking) "Checking…" else if (settings.isConnected) "Check and save" else "Connect")
+    }
+    outcome?.Show()
+}
+
+@Composable
+private fun AISection() {
+    val settings = LocalStore.current.settings
+    val scope = rememberCoroutineScope()
+    val provider = settings.aiProvider
+    var checking by remember { mutableStateOf(false) }
+    var outcome by remember(provider, settings.aiKey) { mutableStateOf<Outcome?>(null) }
+
+    fun check() = scope.launch {
+        checking = true
+        val result = try { settings.checkAIKey(); Outcome(provider.keyAcceptedMessage, false) } catch (error: Exception) {
+            if (error.isCancelled) throw error else Outcome(error.text, true)
+        } finally { checking = false }
+        if (provider == settings.aiProvider) outcome = result
+    }
+
+    SectionTitle("AI recognition")
+    Dropdown("Service", AIProvider.entries, provider, { it.title }) { settings.aiProvider = it }
+    KeyField("${provider.title} API key", settings.aiKey) { settings.aiKey = it }
+    Dropdown("Model", provider.models, provider.models.first { it.id == settings.aiModel }, { it.title }) { settings.aiModel = it.id }
+    Button(::check, wide, enabled = !checking && settings.aiKey.isNotBlank()) { Text(if (checking) "Checking…" else "Check key") }
+    outcome?.Show()
+    OutlinedTextField(
+        settings.aiLanguage, { settings.aiLanguage = it }, wide, label = { Text("Language (empty: same as categories)") }, singleLine = true,
+    )
+    ListRow(
+        { Text("Save without review") }, Modifier.clickable { settings.autoSave = !settings.autoSave },
+        trailingContent = { Switch(settings.autoSave, { settings.autoSave = it }) },
+    )
+    Text(provider.privacyNote + " Without a key nothing is sent and you fill in the details yourself.", wide, style = MaterialTheme.typography.bodySmall)
+}
+
+@Composable
+private fun SyncSection() {
+    val store = LocalStore.current
+    val scope = rememberCoroutineScope()
+    SectionTitle("Sync")
+    val last = store.state.lastSync?.let { DateUtils.getRelativeTimeSpanString(it).toString() } ?: "Never"
+    ListRow({ Text("Last sync") }, supportingContent = { Text(last) })
+    store.syncError?.let { Text(it, wide, color = warning) }
+    Button({ scope.launch { store.sync() } }, wide, enabled = !store.isSyncing) { Text(if (store.isSyncing) "Syncing…" else "Sync now") }
+}
+
+@Composable
+private fun KeyField(title: String, value: String, onChange: (String) -> Unit) = key(title) { // each AI service has its own
+    val field = rememberTextFieldState(value)
+    val changed by rememberUpdatedState(onChange)
+    LaunchedEffect(field) { snapshotFlow { field.text.toString() }.drop(1).collect { changed(it) } }
+    OutlinedSecureTextField(field, wide, label = { Text(title) })
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun <T> Dropdown(title: String, choices: List<T>, selected: T, name: (T) -> String, onSelect: (T) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    ExposedDropdownMenuBox(open, { open = it }) {
+        OutlinedTextField(
+            name(selected), {}, wide.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable), readOnly = true, singleLine = true,
+            label = { Text(title) }, trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(open) },
+        )
+        DropdownMenu(open, { open = false }, Modifier.exposedDropdownSize()) {
+            for (choice in choices) DropdownMenuItem({ Text(name(choice)) }, { onSelect(choice); open = false })
+        }
+    }
+}

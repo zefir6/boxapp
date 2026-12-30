@@ -1,0 +1,225 @@
+package app.boxapp
+
+import app.boxapp.ai.ItemRecognizer
+import app.boxapp.ai.Suggestion
+import app.boxapp.core.AppError
+import app.boxapp.core.Draft
+import app.boxapp.core.Draft.Phase
+import app.boxapp.core.Place
+import app.boxapp.store.AppStore
+import app.boxapp.store.PhotoStore
+import java.io.File
+import java.io.IOException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.plus
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class StoreTest {
+    @get:Rule val folder = TemporaryFolder()
+    private val server = FakeBackend()
+    private lateinit var scope: CoroutineScope
+
+    private fun test(block: suspend () -> Unit) = runBlocking {
+        scope = this + Job()
+        try { block() } finally { scope.cancel() }
+    }
+
+    private fun recognizes(vararg suggestions: Suggestion) = ItemRecognizer { _, _ -> suggestions.toList() }
+
+    private fun makeStore(recognizer: ItemRecognizer? = null, autoSave: Boolean = false): AppStore {
+        val settings = settings()
+        settings.autoSave = autoSave
+        settings.backendOverride = server
+        settings.recognizerOverride = recognizer
+        return AppStore(settings, folder.root, scope, PhotoStore(File(folder.root, "photos")) { data, _, _ -> data })
+    }
+
+    private suspend fun wait(what: String, until: () -> Boolean) {
+        repeat(300) { if (until()) return; delay(10) }
+        fail("Timed out: $what")
+    }
+
+    private suspend fun capture(store: AppStore, photos: Int = 1, multiple: Boolean = false): Draft {
+        repeat(photos) { store.addCaptured(byteArrayOf(1, 2)) }
+        store.finishCapture(multiple)
+        wait("review") { store.state.drafts.last().phase != Phase.Recognizing }
+        return store.state.drafts.last()
+    }
+
+    private val photoFiles get() = File(folder.root, "photos").list().orEmpty().size
+
+    @Test fun fullFlowUploadsAndCleansUp() = test {
+        val store = makeStore(recognizes(suggestion("Hammer", listOf("tools", "Invented"), "Hand tools")))
+        store.sync(); store.selectPlace("p1")
+        val draft = capture(store, photos = 2)
+        assertEquals("Hammer", draft.name)
+        assertEquals(listOf("Tools"), draft.tags) // matched ignoring case, unknown ones dropped
+        assertEquals("Hand tools", draft.suggestedTag) // new tags need the user's consent
+        store.save(listOf(draft.id))
+        wait("upload") { store.state.drafts.isEmpty() }
+        val item = server.created.single().item
+        assertEquals(listOf("t1"), item.tagIDs)
+        assertEquals(2, item.quantity)
+        assertEquals("p1", item.placeID)
+        assertEquals(2, server.photos["i1"]?.size)
+        assertEquals(0, photoFiles)
+        assertEquals(1, store.uploadedCount)
+        assertFalse(store.hasWaitingWork)
+    }
+
+    @Test fun offlineContainerAndItemSyncLater() = test {
+        val store = makeStore(recognizes(suggestion("Drill")))
+        store.sync()
+        server.offline = true
+        val shelf = store.createPlace("Shelf", "p1")
+        val box = store.createPlace("Box", shelf.id)
+        store.selectPlace(box.id)
+        assertEquals("Garage › Shelf › Box", store.path(box.id))
+        assertNull(store.label(box.id)) // its address is not known yet
+        val draft = capture(store)
+        store.save(listOf(draft.id))
+        store.sync()
+        wait("idle") { !store.isSyncing }
+        assertEquals(Phase.Queued, store.draft(draft.id)?.phase)
+        assertNotNull(store.syncError)
+        assertTrue(store.hasWaitingWork)
+
+        server.offline = false
+        store.sync()
+        wait("upload") { store.state.drafts.isEmpty() }
+        assertEquals(listOf("Garage", "Shelf", "Box"), server.placesList.map { it.name })
+        assertEquals(server.placesList[1].id, server.placesList[2].parentID)
+        assertEquals(server.placesList[2].id, server.created.single().item.placeID)
+        assertEquals(server.placesList[2].id, store.currentPlace?.id)
+        assertEquals("Garage › Shelf › Box", store.path(box.id)) // old local id still resolves
+        assertNull(store.syncError)
+        val label = store.label(box.id)!!
+        assertEquals("https://fake.example/location/" + server.placesList[2].id, label.url)
+        assertEquals("Garage › Shelf", label.location)
+        assertFalse(Place.LOCAL_PREFIX in label.url)
+    }
+
+    @Test fun lostCreateResponseDoesNotDuplicate() = test {
+        val store = makeStore(recognizes(suggestion("Saw")))
+        store.sync(); store.selectPlace("p1")
+        server.loseCreateResponse = true
+        store.save(listOf(capture(store).id))
+        wait("first attempt") { store.syncError != null && !store.isSyncing }
+        store.sync()
+        wait("second attempt") { store.state.drafts.isEmpty() }
+        assertEquals(1, server.created.size)
+        assertEquals(1, server.photos["i1"]?.size)
+    }
+
+    @Test fun interruptedPhotoUploadResumesAfterRestart() = test {
+        var store = makeStore(recognizes(suggestion("Lamp")))
+        store.sync(); store.selectPlace("p1")
+        server.failPhotoNumber = 2
+        val draft = capture(store, photos = 3)
+        store.save(listOf(draft.id))
+        wait("first attempt") { store.syncError != null && !store.isSyncing }
+        store = makeStore()
+        store.sync()
+        assertTrue(store.state.drafts.isEmpty())
+        assertEquals(1, server.created.size)
+        assertEquals(draft.photos.sorted(), server.photos["i1"]?.sorted())
+    }
+
+    @Test fun identicalItemsStaySeparate() = test {
+        val store = makeStore(recognizes(suggestion("Cable")))
+        store.sync(); store.selectPlace("p1")
+        store.save(listOf(capture(store).id))
+        wait("first") { store.state.drafts.isEmpty() }
+        server.loseCreateResponse = true
+        store.save(listOf(capture(store).id))
+        wait("second attempt") { store.syncError != null && !store.isSyncing }
+        store.sync()
+        wait("second") { store.state.drafts.isEmpty() }
+        assertEquals(2, server.created.size)
+        assertEquals(2, server.photos.size)
+    }
+
+    @Test fun rejectedItemIsKept() = test {
+        val store = makeStore(recognizes(suggestion("X")))
+        store.sync(); store.selectPlace("p1")
+        server.rejectCreate = true
+        val draft = capture(store)
+        store.save(listOf(draft.id))
+        wait("failure") { store.draft(draft.id)?.phase == Phase.Failed }
+        assertEquals(1, photoFiles)
+        server.rejectCreate = false
+        store.save(listOf(draft.id))
+        wait("retry") { store.state.drafts.isEmpty() }
+    }
+
+    @Test fun missingPhotoFailsVisiblyInsteadOfWaitingForever() = test {
+        val store = makeStore(recognizes(suggestion("X")))
+        store.sync(); store.selectPlace("p1")
+        val draft = capture(store)
+        File(folder.root, "photos").listFiles()!!.forEach { it.delete() }
+        store.save(listOf(draft.id))
+        wait("failure") { store.draft(draft.id)?.phase == Phase.Failed }
+    }
+
+    @Test fun severalItemsSplitAndSharePhoto() = test {
+        val store = makeStore(recognizes(suggestion("A"), suggestion("B")))
+        store.sync(); store.selectPlace("p1")
+        capture(store, multiple = true)
+        assertEquals(listOf("A", "B"), store.state.drafts.map { it.name })
+        assertEquals(1, photoFiles)
+        store.delete(store.state.drafts[0].id)
+        assertEquals(1, photoFiles) // still used by B
+        store.delete(store.state.drafts[0].id)
+        assertEquals(0, photoFiles)
+    }
+
+    @Test fun autoSaveSkipsReview() = test {
+        val store = makeStore(recognizes(suggestion("Tape")), autoSave = true)
+        store.sync(); store.selectPlace("p1")
+        store.addCaptured(byteArrayOf(1))
+        store.finishCapture(false)
+        wait("auto upload") { store.state.drafts.isEmpty() }
+        assertEquals(1, server.created.size)
+    }
+
+    @Test fun aiProblemsNeverLoseThePhoto() = test {
+        val draft = capture(makeStore({ _, _ -> throw AppError("boom") }))
+        assertEquals(Phase.Review, draft.phase)
+        assertTrue("boom" in draft.message!!)
+        val manual = capture(makeStore())
+        assertEquals(Phase.Review, manual.phase)
+        assertNull(manual.message)
+    }
+
+    @Test fun offlineRecognitionStaysInLine() = test {
+        val store = makeStore({ _, _ -> throw IOException("offline") })
+        store.addCaptured(byteArrayOf(1))
+        store.finishCapture(false)
+        wait("message") { store.state.drafts.first().message != null }
+        assertEquals(Phase.Recognizing, store.state.drafts.first().phase)
+        store.settings.recognizerOverride = recognizes(suggestion("Later"))
+        store.resume()
+        wait("retry") { store.state.drafts.first().name == "Later" }
+    }
+
+    @Test fun unreadableStateIsKeptAside() = test {
+        File(folder.root, "state.json").writeText("{broken")
+        val photo = File(folder.root, "photos").apply { mkdirs() }.resolve("a.jpg").apply { writeText("x") }
+        val store = makeStore()
+        store.sync()
+        assertTrue(photo.exists())
+        assertEquals("{broken", folder.root.listFiles()!!.single { it.name.startsWith("state-") }.readText())
+    }
+}
