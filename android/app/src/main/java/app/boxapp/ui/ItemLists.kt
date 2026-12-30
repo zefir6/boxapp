@@ -17,6 +17,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddAPhoto
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.QrCode2
@@ -179,11 +180,13 @@ fun BrowseScreen(state: BrowseState, startCapture: () -> Unit) {
     val place = store.place(page.placeID)
     var creating by remember { mutableStateOf(false) }
     var showLabels by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf(false) }
     Scaffold(topBar = {
         TopAppBar(
             { Text(place?.name ?: "Browse", maxLines = 1, overflow = TextOverflow.Ellipsis) },
             navigationIcon = { if (state.pages.size > 1) IconButton(::back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") } },
             actions = {
+                if (place != null) IconButton({ renaming = true }) { Icon(Icons.Rounded.Edit, "Rename") }
                 IconButton({ showLabels = true }) { Icon(Icons.Rounded.QrCode2, if (page.placeID == null) "QR labels" else "QR label") }
                 if (place != null) IconButton({ store.selectPlace(place.id); startCapture() }) { Icon(Icons.Rounded.AddAPhoto, "Add items here") }
             },
@@ -204,6 +207,7 @@ fun BrowseScreen(state: BrowseState, startCapture: () -> Unit) {
         }
     }
     if (creating) NewPlaceScreen("", place?.id, { creating = false })
+    if (renaming && place != null) RenameDialog(place.name, { renaming = false }) { store.renamePlace(place.id, it) }
     if (showLabels) page.placeID.let { if (it == null) LabelSelectionScreen { showLabels = false } else LabelsScreen(listOf(it)) { showLabels = false } }
 }
 

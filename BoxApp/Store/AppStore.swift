@@ -10,6 +10,8 @@ final class AppStore {
     struct State: Codable {
         var places: [Place] = []
         var pendingPlaces: [Place] = []
+        /// New names by server id, not yet sent. Optional so that files saved by earlier versions still load.
+        var renames: [String: String]?
         var tags: [Tag] = []
         var drafts: [Draft] = []
         var captured: [String] = []
@@ -25,7 +27,7 @@ final class AppStore {
     private(set) var isSyncing = false
     private(set) var uploadingID: UUID?
     private(set) var syncError: String?
-    /// Grows with every finished upload, so lists of server items know when to reload.
+    /// Grows with every finished upload or rename, so lists of server items know when to reload.
     private(set) var uploadedCount = 0
 
     private let stateURL: URL
@@ -135,6 +137,21 @@ final class AppStore {
         state.pendingPlaces.append(place)
         Task { await sync() }
         return place
+    }
+
+    /// Visible immediately, even offline; the server learns about it on the next sync.
+    func renamePlace(_ id: String, to name: String) {
+        let name = name.trimmed.clipped(255)
+        guard let place = place(id), !name.isEmpty, name != place.name else { return }
+        var next = state
+        if let index = next.pendingPlaces.firstIndex(where: { $0.id == place.id }) {
+            next.pendingPlaces[index].name = name
+        } else {
+            next.renames = (next.renames ?? [:]).merging([place.id: name]) { $1 }
+            next.applyRenames()
+        }
+        state = next
+        Task { await sync() }
     }
 
     /// Nil until the container is on the server, because its QR code points there.
@@ -295,7 +312,7 @@ final class AppStore {
     /// Forgets cached server data after switching servers. Drafts stay and need a new container.
     func connectionChanged() {
         var next = state
-        next.places = []; next.pendingPlaces = []; next.tags = []
+        next.places = []; next.pendingPlaces = []; next.renames = nil; next.tags = []
         next.currentPlaceID = nil; next.recentPlaceIDs = []; next.createdItemIDs = []; next.lastSync = nil
         for i in next.drafts.indices {
             next.drafts[i].placeID = nil
@@ -308,7 +325,7 @@ final class AppStore {
         kick()
     }
 
-    /// Two-way sync: fetch places and tags, create new containers, upload saved drafts.
+    /// Two-way sync: fetch places and tags, create new containers, upload saved drafts, rename containers.
     /// Only one runs at a time; requests made meanwhile trigger another round.
     func sync() async {
         syncRequested = true
@@ -323,6 +340,7 @@ final class AppStore {
                 try await pull(backend)
                 try await pushPlaces(backend)
                 try await pushDrafts(backend)
+                try await pushRenames(backend)
                 state.lastSync = Date()
                 syncError = nil
             } catch where error.isCancelled {
@@ -341,6 +359,7 @@ final class AppStore {
         let (newPlaces, newTags) = try await (places, tags)
         var next = state
         next.places = newPlaces
+        next.applyRenames()
         next.tags = newTags.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         let known = Set((newPlaces + next.pendingPlaces).map(\.id))
         if let current = next.currentPlaceID, !known.contains(current) { next.currentPlaceID = nil }
@@ -367,14 +386,36 @@ final class AppStore {
             }
             resolvedIDs[pending.id] = created.id
             var next = state
+            // Renamed while the server was creating it.
+            if let name = next.pendingPlaces.first(where: { $0.id == pending.id })?.name, name != pending.name {
+                next.renames = (next.renames ?? [:]).merging([created.id: name]) { $1 }
+            }
             next.pendingPlaces.removeAll { $0.id == pending.id }
             if existing == nil { next.places.append(created) }
+            next.applyRenames()
             func fix(_ id: inout String?) { if id == pending.id { id = created.id } }
             for i in next.pendingPlaces.indices { fix(&next.pendingPlaces[i].parentID) }
             for i in next.drafts.indices { fix(&next.drafts[i].placeID) }
             fix(&next.currentPlaceID)
             next.recentPlaceIDs = next.recentPlaceIDs.map { $0 == pending.id ? created.id : $0 }
             state = next
+        }
+    }
+
+    private func pushRenames(_ backend: any InventoryBackend) async throws {
+        while let (id, name) = state.renames?.first {
+            var refusal: (any Error)?
+            do { try await backend.renamePlace(id: id, name: name) } catch {
+                if error.isConnectivity || error.isAccessDenied || error.isCancelled { throw error }
+                refusal = error
+            }
+            // Keep a newer name typed meanwhile; it is sent next.
+            if state.renames?[id] == name { state.renames?[id] = nil }
+            if let refusal {
+                try await pull(backend) // back to the name the server has
+                throw AppError("Could not rename container to “\(name)”: \(refusal.localizedDescription)")
+            }
+            uploadedCount += 1
         }
     }
 
@@ -462,6 +503,14 @@ final class AppStore {
             }
         }
         return ids
+    }
+}
+
+private extension AppStore.State {
+    /// Shows names the server does not know yet.
+    mutating func applyRenames() {
+        guard let renames else { return }
+        for i in places.indices { places[i].name = renames[places[i].id] ?? places[i].name }
     }
 }
 

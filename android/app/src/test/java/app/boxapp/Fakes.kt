@@ -27,6 +27,8 @@ class FakeBackend : InventoryBackend {
     var loseCreateResponse = false
     var failPhotoNumber: Int? = null
     var rejectCreate = false
+    var rejectRename = false
+    var whileCreatingPlace: () -> Unit = {}
     private var uploads = 0
 
     private suspend fun check() { yield(); if (offline) throw IOException("offline") }
@@ -35,7 +37,15 @@ class FakeBackend : InventoryBackend {
     override suspend fun places(): List<Place> { check(); return placesList.toList() }
     override suspend fun createPlace(name: String, parentID: String?): Place {
         check()
+        whileCreatingPlace()
         return Place("p${placesList.size + 1}", name, parentID).also(placesList::add)
+    }
+    override suspend fun renamePlace(id: String, name: String) {
+        check()
+        if (rejectRename) throw HttpError(422, "Validation Error")
+        val index = placesList.indexOfFirst { it.id == id }
+        if (index < 0) throw HttpError(404, "Not Found")
+        placesList[index] = placesList[index].copy(name = name)
     }
     override suspend fun tags(): List<Tag> { check(); return tagsList.toList() }
     override suspend fun createTag(name: String): Tag { check(); return Tag("t${tagsList.size + 1}", name).also(tagsList::add) }

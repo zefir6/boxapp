@@ -16,12 +16,16 @@ actor FakeBackend {
     var loseCreateResponse = false
     var failPhotoNumber: Int?
     var rejectCreate = false
+    var rejectRename = false
+    var whileCreatingPlace: (@Sendable () async -> Void)?
     private var uploads = 0
 
     func set(offline: Bool) { self.offline = offline }
     func set(loseCreateResponse: Bool) { self.loseCreateResponse = loseCreateResponse }
     func set(failPhotoNumber: Int?) { self.failPhotoNumber = failPhotoNumber }
     func set(rejectCreate: Bool) { self.rejectCreate = rejectCreate }
+    func set(rejectRename: Bool) { self.rejectRename = rejectRename }
+    func set(whileCreatingPlace: @escaping @Sendable () async -> Void) { self.whileCreatingPlace = whileCreatingPlace }
     func check() throws { if offline { throw URLError(.notConnectedToInternet) } }
 
     func create(_ item: NewItem) throws -> String {
@@ -32,11 +36,18 @@ actor FakeBackend {
         if loseCreateResponse { loseCreateResponse = false; throw URLError(.networkConnectionLost) }
         return id
     }
-    func addPlace(_ name: String, _ parent: String?) throws -> Place {
+    func addPlace(_ name: String, _ parent: String?) async throws -> Place {
         try check()
+        await whileCreatingPlace?()
         let place = Place(id: "p\(placesList.count + 1)", name: name, parentID: parent)
         placesList.append(place)
         return place
+    }
+    func renamePlace(_ id: String, _ name: String) throws {
+        try check()
+        if rejectRename { throw HTTPError(status: 422, message: "Validation Error") }
+        guard let index = placesList.firstIndex(where: { $0.id == id }) else { throw HTTPError(status: 404, message: "Not Found") }
+        placesList[index].name = name
     }
     func addTag(_ name: String) throws -> Tag {
         try check()
@@ -57,6 +68,7 @@ struct FakeClient: InventoryBackend {
     func verify() async throws -> String { "Fake" }
     func places() async throws -> [Place] { try await server.check(); return await server.placesList }
     func createPlace(name: String, parentID: String?) async throws -> Place { try await server.addPlace(name, parentID) }
+    func renamePlace(id: String, name: String) async throws { try await server.renamePlace(id, name) }
     func tags() async throws -> [Tag] { try await server.check(); return await server.tagsList }
     func createTag(name: String) async throws -> Tag { try await server.addTag(name) }
     func createItem(_ item: NewItem) async throws -> String { try await server.create(item) }
@@ -170,6 +182,57 @@ struct StoreTests {
         #expect(store.currentPlace?.id == places[2].id)
         #expect(store.path(box.id) == "Garage › Shelf › Box") // old local id still resolves
         #expect(store.syncError == nil)
+    }
+
+    @Test func offlineRenameSyncsAfterRestart() async throws {
+        var store = makeStore()
+        await store.sync()
+        await server.set(offline: true)
+        store.renamePlace("p1", to: "  ")
+        #expect(store.path("p1") == "Garage")
+        let box = store.createPlace(name: "Box", parentID: "p1")
+        store.renamePlace("p1", to: " Shed ")
+        store.renamePlace(box.id, to: "Crate")
+        #expect(store.path(box.id) == "Shed › Crate")
+        try await wait("failed sync") { store.syncError != nil && !store.isSyncing }
+        store = makeStore()
+        #expect(store.path(box.id) == "Shed › Crate")
+        await server.set(offline: false)
+        await store.sync()
+        #expect(await server.placesList.map(\.name) == ["Shed", "Crate"])
+        #expect(store.state.renames?.isEmpty == true && store.syncError == nil)
+    }
+
+    @Test func refusedRenameRestoresName() async throws {
+        let store = makeStore()
+        await store.sync()
+        await server.set(rejectRename: true)
+        store.renamePlace("p1", to: "Shed")
+        #expect(store.place("p1")?.name == "Shed")
+        try await wait("refusal") { store.syncError != nil && !store.isSyncing }
+        #expect(store.place("p1")?.name == "Garage")
+        #expect(store.syncError?.contains("Shed") == true)
+    }
+
+    @Test func renameWhileContainerIsBeingCreated() async throws {
+        let store = makeStore()
+        await store.sync()
+        await server.set(whileCreatingPlace: { @MainActor in
+            if let pending = store.state.pendingPlaces.first { store.renamePlace(pending.id, to: "Crate") }
+        })
+        let box = store.createPlace(name: "Box", parentID: nil)
+        try await wait("rename") { await server.placesList.map(\.name) == ["Garage", "Crate"] }
+        #expect(store.place(box.id)?.name == "Crate")
+    }
+
+    @Test func loadsStateOfEarlierVersion() throws {
+        var old = AppStore.State()
+        old.places = [Place(id: "p1", name: "Garage", parentID: nil)]
+        let data = try JSONEncoder().encode(old)
+        #expect(!String(decoding: data, as: UTF8.self).contains("renames")) // so this is what earlier versions wrote
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try data.write(to: directory.appending(path: "state.json"))
+        #expect(makeStore().place("p1")?.name == "Garage")
     }
 
     @Test func lostCreateResponseDoesNotDuplicate() async throws {

@@ -26,6 +26,8 @@ private struct PlaceContents: View {
     @State private var creating: NewPlace?
     @State private var showLabels = false
     @State private var refresh = 0
+    @State private var renaming = false
+    @State private var newName = ""
 
     var body: some View {
         List {
@@ -47,10 +49,18 @@ private struct PlaceContents: View {
             }
             if let place = store.place(placeID) {
                 ToolbarItem(placement: .primaryAction) {
+                    Button("Rename", systemImage: "pencil") { newName = place.name; renaming = true }
+                }
+                ToolbarItem(placement: .primaryAction) {
                     Button("Add items here", systemImage: "camera") { store.selectPlace(place.id); startCapture() }
                 }
             }
         }
+        .alert("Rename container", isPresented: $renaming) {
+            TextField("Name", text: $newName)
+            Button("Cancel", role: .cancel) {}
+            Button("Save") { if let placeID { store.renamePlace(placeID, to: newName) } }
+        } message: { Text("Printed QR labels keep working, but show the old name.") }
         .sheet(item: $creating) { NewPlaceSheet(new: $0) }
         .sheet(isPresented: $showLabels) {
             if let placeID {

@@ -111,6 +111,47 @@ class StoreTest {
         assertFalse(Place.LOCAL_PREFIX in label.url)
     }
 
+    @Test fun offlineRenameSyncsAfterRestart() = test {
+        var store = makeStore()
+        store.sync()
+        server.offline = true
+        store.renamePlace("p1", "  ")
+        assertEquals("Garage", store.path("p1"))
+        val box = store.createPlace("Box", "p1")
+        store.renamePlace("p1", " Shed ")
+        store.renamePlace(box.id, "Crate")
+        assertEquals("Shed › Crate", store.path(box.id))
+        wait("failed sync") { store.syncError != null && !store.isSyncing }
+        assertTrue(store.hasWaitingWork)
+        store = makeStore()
+        assertEquals("Shed › Crate", store.path(box.id))
+        server.offline = false
+        store.sync()
+        assertEquals(listOf("Shed", "Crate"), server.placesList.map { it.name })
+        assertFalse(store.hasWaitingWork)
+        assertNull(store.syncError)
+    }
+
+    @Test fun refusedRenameRestoresName() = test {
+        val store = makeStore()
+        store.sync()
+        server.rejectRename = true
+        store.renamePlace("p1", "Shed")
+        assertEquals("Shed", store.place("p1")?.name)
+        wait("refusal") { store.syncError != null && !store.isSyncing }
+        assertEquals("Garage", store.place("p1")?.name)
+        assertTrue("Shed" in store.syncError!!)
+    }
+
+    @Test fun renameWhileContainerIsBeingCreated() = test {
+        val store = makeStore()
+        store.sync()
+        server.whileCreatingPlace = { store.renamePlace(store.state.pendingPlaces.first().id, "Crate") }
+        val box = store.createPlace("Box", null)
+        wait("rename") { server.placesList.map { it.name } == listOf("Garage", "Crate") }
+        assertEquals("Crate", store.place(box.id)?.name)
+    }
+
     @Test fun lostCreateResponseDoesNotDuplicate() = test {
         val store = makeStore(recognizes(suggestion("Saw")))
         store.sync(); store.selectPlace("p1")

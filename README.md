@@ -41,7 +41,7 @@ Release builds never include it; enter the details under Settings.
 3. **Sync**: containers and categories are fetched, new containers and items are uploaded. Everything is stored on the
    phone first, so it works offline, and interrupted uploads resume without duplicates.
 4. **Items**: everything on the server, newest first; search, sort by name, or show one category. **Browse** goes through
-   it container by container.
+   it container by container; the pencil there renames one, also offline.
 
 **QR labels**: switch on *Make a QR label* when creating a container, or tap the QR button in Browse for one or many
 containers. Print them on A4 or a label printer, or share the PDF. The code is the container's Homebox address, so the

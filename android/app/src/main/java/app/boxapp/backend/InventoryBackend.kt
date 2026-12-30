@@ -17,6 +17,8 @@ interface InventoryBackend {
 
     suspend fun places(): List<Place>
     suspend fun createPlace(name: String, parentID: String?): Place
+    /** Changes only the name; everything else stored about the container stays. */
+    suspend fun renamePlace(id: String, name: String)
 
     suspend fun tags(): List<Tag>
     suspend fun createTag(name: String): Tag

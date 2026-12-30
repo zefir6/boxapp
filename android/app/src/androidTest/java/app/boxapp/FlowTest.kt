@@ -16,6 +16,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.lifecycle.Lifecycle
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
@@ -132,6 +133,14 @@ class FlowTest {
         compose.onNodeWithText(box).performClick()
         waitFor("2 × Test hammer")
         shot("9-browse")
+        val renamed = "$box B"
+        compose.onNodeWithContentDescription("Rename").performClick()
+        compose.onNodeWithTag("renameField").performTextReplacement(renamed)
+        shot("9b-rename")
+        compose.onNodeWithText("Save").performClick()
+        waitFor(renamed)
+        compose.waitUntil(10_000) { app.store.state.renames.isEmpty() && !app.store.isSyncing }
+        assertEquals(null, app.store.syncError)
         compose.onNodeWithContentDescription("Back").performClick()
         compose.onNodeWithContentDescription("QR labels").performClick()
         compose.onNodeWithText("Select all").performClick()
@@ -146,7 +155,7 @@ class FlowTest {
 
         val item = runBlocking {
             val backend = app.store.settings.backend!!
-            val placeID = app.store.places.first { it.name == box }.id
+            val placeID = backend.places().first { it.name == renamed }.id
             backend.itemDetail(backend.items(ItemFilter(placeID = placeID), 1).items.single().id)
         }
         assertEquals("Test hammer" to 1, item.item.name to item.photoIDs.size)

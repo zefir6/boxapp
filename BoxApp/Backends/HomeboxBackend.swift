@@ -70,6 +70,13 @@ struct HomeboxBackend: InventoryBackend {
         return try decode(await HTTP.send(req))
     }
 
+    private func jsonObject(_ data: Data) throws -> [String: Any] {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw AppError("Unexpected response. Is this a Homebox 0.27 or newer server?")
+        }
+        return object
+    }
+
     private func decode<T: Decodable>(_ data: Data) throws -> T {
         do { return try JSONDecoder().decode(T.self, from: data) } catch {
             throw AppError("Unexpected response. Is this a Homebox 0.27 or newer server?")
@@ -111,6 +118,23 @@ struct HomeboxBackend: InventoryBackend {
         let type = try await entityTypeID(location: true)
         let entity: Entity = try await post("entities", EntityCreate(name: name.clipped(255), entityTypeId: type, parentId: parentID))
         return Place(id: entity.id, name: entity.name, parentID: parentID)
+    }
+
+    /// Homebox can only replace a whole entity and clears whatever is missing (PATCH ignores the name), so send back all it has.
+    func renamePlace(id: String, name: String) async throws {
+        var entity = try jsonObject(await HTTP.send(request("GET", "entities/\(id)")))
+        func reference(_ key: String) -> String? { (entity[key] as? [String: Any])?["id"] as? String }
+        let parent = reference("parent"), location = reference("location")
+        entity["entityTypeId"] = reference("entityType")
+        entity["parentId"] = parent
+        if location != parent { entity["locationId"] = location }
+        entity["tagIds"] = (entity["tags"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }
+        for key in ["parent", "location", "entityType", "tags", "attachments"] { entity[key] = nil }
+        entity["name"] = name.clipped(255)
+        var req = request("PUT", "entities/\(id)")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: entity)
+        _ = try await HTTP.send(req)
     }
 
     func tags() async throws -> [Tag] {

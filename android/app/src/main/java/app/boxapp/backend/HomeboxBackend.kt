@@ -14,6 +14,9 @@ import app.boxapp.core.Tag
 import app.boxapp.core.clipped
 import java.time.Instant
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
@@ -114,6 +117,22 @@ class HomeboxBackend(baseURL: String, private val token: String) : InventoryBack
         val body = EntityCreate(name.clipped(255), "", 1, entityTypeID(location = true), parentID, emptyList(), null, null)
         val entity = post<EntityCreate, Entity>("entities", body)
         return Place(entity.id, entity.name, parentID)
+    }
+
+    /** Homebox can only replace a whole entity and clears whatever is missing (PATCH ignores the name), so send back all it has. */
+    override suspend fun renamePlace(id: String, name: String) {
+        val entity = get<JsonObject>("entities/$id")
+        fun reference(key: String) = (entity[key] as? JsonObject)?.get("id")
+        val body = buildMap {
+            putAll(entity - setOf("parent", "location", "entityType", "tags", "attachments"))
+            reference("entityType")?.let { put("entityTypeId", it) }
+            reference("parent")?.let { put("parentId", it) }
+            reference("location")?.takeIf { it != reference("parent") }?.let { put("locationId", it) }
+            put("tagIds", JsonArray((entity["tags"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.get("id") }))
+            put("name", JsonPrimitive(name.clipped(255)))
+        }
+        val json = LenientJson.encodeToString(JsonObject(body)).toRequestBody("application/json".toMediaType())
+        Http.send(request(url("api/v1/entities/$id").build()).put(json).build())
     }
 
     override suspend fun tags() = get<List<Ref>>("tags").map { Tag(it.id, it.name) }

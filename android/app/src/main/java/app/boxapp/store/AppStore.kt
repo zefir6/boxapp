@@ -46,6 +46,8 @@ class AppStore(
     data class State(
         val places: List<Place> = emptyList(),
         val pendingPlaces: List<Place> = emptyList(),
+        /** New names by server id, not yet sent. */
+        val renames: Map<String, String> = emptyMap(),
         val tags: List<Tag> = emptyList(),
         val drafts: List<Draft> = emptyList(),
         val captured: List<String> = emptyList(),
@@ -54,7 +56,10 @@ class AppStore(
         val createdItemIDs: List<String> = emptyList(),
         /** Milliseconds since 1970. */
         val lastSync: Long? = null,
-    )
+    ) {
+        /** Shows names the server does not know yet. */
+        fun withRenames() = copy(places = places.map { it.copy(name = renames[it.id] ?: it.name) })
+    }
 
     private var current by mutableStateOf(State())
     var state: State
@@ -63,7 +68,7 @@ class AppStore(
     var isSyncing by mutableStateOf(false); private set
     var uploadingID by mutableStateOf<String?>(null); private set
     var syncError by mutableStateOf<String?>(null); private set
-    /** Grows with every finished upload, so lists of server items know when to reload. */
+    /** Grows with every finished upload or rename, so lists of server items know when to reload. */
     var uploadedCount by mutableIntStateOf(0); private set
 
     private val stateFile = File(directory, "state.json")
@@ -97,7 +102,7 @@ class AppStore(
     }
 
     /** Something could go on without the user, given a connection. */
-    val hasWaitingWork get() = state.pendingPlaces.isNotEmpty() || state.drafts.any { it.phase == Phase.Recognizing || it.phase == Phase.Queued }
+    val hasWaitingWork get() = state.pendingPlaces.isNotEmpty() || state.renames.isNotEmpty() || state.drafts.any { it.phase == Phase.Recognizing || it.phase == Phase.Queued }
     val isBusy get() = isSyncing || recognizing.isNotEmpty()
 
     // Places
@@ -152,6 +157,15 @@ class AppStore(
         state = state.copy(pendingPlaces = state.pendingPlaces + place)
         scope.launch { sync() }
         return place
+    }
+
+    /** Visible immediately, even offline; the server learns about it on the next sync. */
+    fun renamePlace(id: String, to: String) {
+        val name = to.trim().clipped(255)
+        val place = place(id)?.takeIf { name.isNotEmpty() && it.name != name } ?: return
+        state = if (place.isLocal) state.copy(pendingPlaces = state.pendingPlaces.map { if (it.id == place.id) it.copy(name = name) else it })
+        else state.copy(renames = state.renames + (place.id to name)).withRenames()
+        scope.launch { sync() }
     }
 
     /** Null until the container is on the server, because its QR code points there. */
@@ -298,7 +312,7 @@ class AppStore(
     /** Runs a sync, or joins the line if one is running. Leaving the screen that asked for it does not interrupt it. */
     suspend fun sync() = scope.launch { runSync() }.join()
 
-    /** Two-way: fetch places and tags, create new containers, upload saved drafts. Requests made meanwhile trigger another round. */
+    /** Two-way: fetch places and tags, create new containers, upload saved drafts, rename containers. Requests made meanwhile trigger another round. */
     private suspend fun runSync() {
         syncRequested = true
         if (isSyncing) return
@@ -311,6 +325,7 @@ class AppStore(
                     pull(backend)
                     pushPlaces(backend)
                     pushDrafts(backend)
+                    pushRenames(backend)
                     state = state.copy(lastSync = System.currentTimeMillis())
                     syncError = null
                 } catch (error: Exception) {
@@ -335,7 +350,7 @@ class AppStore(
             tags = tags.sortedWith(compareBy(NaturalOrder) { it.name }),
             currentPlaceID = state.currentPlaceID?.takeIf { it in known },
             recentPlaceIDs = state.recentPlaceIDs.filter { it in known },
-        )
+        ).withRenames()
     }
 
     private suspend fun pushPlaces(backend: InventoryBackend) {
@@ -351,18 +366,38 @@ class AppStore(
             } catch (error: HttpError) {
                 if (error.status !in setOf(400, 404, 422)) throw error
                 // The parent vanished or the name was refused; don't block everything behind it.
-                state = state.copy(pendingPlaces = state.pendingPlaces - pending)
+                state = state.copy(pendingPlaces = state.pendingPlaces.filter { it.id != pending.id })
                 throw AppError("Could not create container “${pending.name}”: ${error.text}")
             }
             resolvedIDs[pending.id] = created.id
             fun fix(id: String?) = if (id == pending.id) created.id else id
+            // Renamed while the server was creating it.
+            val newName = state.pendingPlaces.firstOrNull { it.id == pending.id }?.name?.takeIf { it != pending.name }
             state = state.copy(
+                renames = if (newName != null) state.renames + (created.id to newName) else state.renames,
                 places = if (existing == null) state.places + created else state.places,
                 pendingPlaces = state.pendingPlaces.filter { it.id != pending.id }.map { it.copy(parentID = fix(it.parentID)) },
                 drafts = state.drafts.map { it.copy(placeID = fix(it.placeID)) },
                 currentPlaceID = fix(state.currentPlaceID),
                 recentPlaceIDs = state.recentPlaceIDs.mapNotNull(::fix),
-            )
+            ).withRenames()
+        }
+    }
+
+    private suspend fun pushRenames(backend: InventoryBackend) {
+        while (true) {
+            val (id, name) = state.renames.entries.firstOrNull() ?: return
+            val refusal = try { backend.renamePlace(id, name); null } catch (error: Exception) {
+                if (error.isConnectivity || error.isAccessDenied || error.isCancelled) throw error
+                error
+            }
+            // Keep a newer name typed meanwhile; it is sent next.
+            if (state.renames[id] == name) state = state.copy(renames = state.renames - id)
+            if (refusal != null) {
+                pull(backend) // back to the name the server has
+                throw AppError("Could not rename container to “$name”: ${refusal.text}")
+            }
+            uploadedCount++
         }
     }
 

@@ -123,6 +123,45 @@ struct HomeboxIntegrationTests {
         #expect(tagged.items.map(\.id) == [id] && tagged.total == 1)
     }
 
+    /// Homebox clears whatever an update leaves out, so compare the whole record.
+    @Test func renameKeepsEverythingElse() async throws {
+        func call(_ method: String, _ id: String, _ body: [String: Any]? = nil) async throws -> [String: Any] {
+            var request = URLRequest(url: backend.baseURL.appending(path: "api/v1/entities/" + id))
+            request.httpMethod = method
+            request.setValue("Bearer " + backend.token, forHTTPHeaderField: "Authorization")
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try body.map { try JSONSerialization.data(withJSONObject: $0) }
+            return try #require(try JSONSerialization.jsonObject(with: await HTTP.send(request)) as? [String: Any])
+        }
+        let garage = try #require(try await backend.places().first)
+        let box = try await backend.createPlace(name: "Before", parentID: garage.id)
+        let tag = try await backend.createTag(name: "Tag " + UUID().uuidString.prefix(6))
+        let type = try #require((try await call("GET", box.id)["entityType"] as? [String: Any])?["id"])
+        _ = try await call("PUT", box.id, [
+            "id": box.id, "name": "Before", "parentId": garage.id, "entityTypeId": type, "tagIds": [tag.id], "assetId": "000-777",
+            "description": "Blue", "notes": "Fragile", "insured": true, "quantity": 2.5, "purchaseDate": "2024-02-03", "purchasePrice": 12.34,
+            "warrantyExpires": "2030-01-02", "serialNumber": "S1", "fields": [["type": "text", "name": "Colour", "textValue": "Red"]],
+        ])
+        let child = try await backend.createPlace(name: "Inner", parentID: box.id)
+        try await backend.uploadPhoto(await testPhoto(), name: "box.jpg", itemID: box.id, primary: true)
+
+        func comparable(_ entity: [String: Any]) -> NSDictionary {
+            var entity = entity
+            entity["name"] = nil; entity["updatedAt"] = nil
+            entity["fields"] = (entity["fields"] as? [[String: Any]])?.map { "\($0["name"] ?? "") \($0["textValue"] ?? "")" }
+            return entity as NSDictionary
+        }
+        let before = try await call("GET", box.id)
+        #expect(before["notes"] as? String == "Fragile" && (before["fields"] as? [Any])?.count == 1 && (before["attachments"] as? [Any])?.count == 1)
+        try await backend.renamePlace(id: box.id, name: "Po ł")
+        let after = try await call("GET", box.id)
+        #expect(after["name"] as? String == "Po ł")
+        #expect(comparable(after) == comparable(before))
+        let places = try await backend.places()
+        #expect(places.contains(Place(id: box.id, name: "Po ł", parentID: garage.id)) && places.contains(child))
+        await #expect(throws: HTTPError.self) { try await backend.renamePlace(id: UUID().uuidString, name: "x") }
+    }
+
     @Test func badKeyIsReported() async {
         await #expect(throws: HTTPError.self) { try await HomeboxBackend(baseURL: backend.baseURL, token: "hb_wrong").verify() }
     }

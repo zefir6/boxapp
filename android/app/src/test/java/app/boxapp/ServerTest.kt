@@ -4,15 +4,25 @@ import app.boxapp.ai.AIProvider
 import app.boxapp.ai.RecognitionContext
 import app.boxapp.backend.HomeboxBackend
 import app.boxapp.core.AppError
+import app.boxapp.core.Http
 import app.boxapp.core.HttpError
 import app.boxapp.core.ItemFilter
 import app.boxapp.core.ItemOrder
 import app.boxapp.core.NewItem
+import app.boxapp.core.Place
 import app.boxapp.core.isAccessDenied
 import java.util.Base64
 import java.util.UUID
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -70,6 +80,38 @@ class ServerTest {
         assertEquals(listOf(id), ids(ItemFilter(tagID = tag.id)))
         assertTrue(id in ids(ItemFilter(query = "Wiertarka")))
         assertEquals(env("TEST_HOMEBOX_URL") + "/location/" + box.id, backend.placeURL(box.id))
+    }
+
+    /** Homebox clears whatever an update leaves out, so compare the whole record. */
+    @Test fun renameKeepsEverythingElse() = runBlocking {
+        val backend = HomeboxBackend(env("TEST_HOMEBOX_URL"), env("TEST_HOMEBOX_API"))
+        suspend fun call(id: String, put: String? = null): JsonObject {
+            val request = Request.Builder().url(env("TEST_HOMEBOX_URL") + "/api/v1/entities/$id").header("Authorization", "Bearer " + env("TEST_HOMEBOX_API"))
+            if (put != null) request.put(put.toRequestBody("application/json".toMediaType()))
+            return Json.parseToJsonElement(Http.send(request.build()).decodeToString()).jsonObject
+        }
+        val garage = backend.places().first()
+        val box = backend.createPlace("Before", garage.id)
+        val tag = backend.createTag("Tag ${UUID.randomUUID().toString().take(6)}")
+        val type = call(box.id)["entityType"]!!.jsonObject["id"]
+        call(box.id, """{"id":"${box.id}","name":"Before","parentId":"${garage.id}","entityTypeId":$type,"tagIds":["${tag.id}"],
+            "assetId":"000-778","description":"Blue","notes":"Fragile","insured":true,"quantity":2.5,"purchaseDate":"2024-02-03",
+            "purchasePrice":12.34,"warrantyExpires":"2030-01-02","serialNumber":"S1",
+            "fields":[{"type":"text","name":"Colour","textValue":"Red"}]}""")
+        val child = backend.createPlace("Inner", box.id)
+        backend.uploadPhoto(jpeg, "box.jpg", box.id, true)
+
+        fun comparable(entity: JsonObject) = entity - setOf("name", "updatedAt", "fields") to
+            entity["fields"]!!.jsonArray.map { it.jsonObject["name"] to it.jsonObject["textValue"] }
+        val before = call(box.id)
+        assertEquals(listOf(1, 1, 1), listOf("fields", "attachments", "tags").map { before[it]!!.jsonArray.size })
+        backend.renamePlace(box.id, "Po ł")
+        val after = call(box.id)
+        assertEquals("Po ł", after["name"]!!.jsonPrimitive.content)
+        assertEquals(comparable(before), comparable(after))
+        assertTrue(backend.places().containsAll(listOf(Place(box.id, "Po ł", garage.id), child)))
+        assertFails<HttpError> { backend.renamePlace(UUID.randomUUID().toString(), "x") }
+        Unit
     }
 
     @Test fun badKeyIsReported() = runBlocking {

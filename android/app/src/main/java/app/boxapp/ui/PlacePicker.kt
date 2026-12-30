@@ -13,6 +13,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
@@ -29,8 +30,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import app.boxapp.core.Place
 
@@ -128,4 +131,28 @@ fun NewPlaceScreen(initialName: String, initialParent: String?, onClose: () -> U
         LaunchedEffect(Unit) { focus.requestFocus() }
     }
     if (pickingParent) PlacePicker(parent, { pickingParent = false }, "Inside", canCreate = false) { parent = it }
+}
+
+@Composable
+fun RenameDialog(current: String, onClose: () -> Unit, onSave: (String) -> Unit) {
+    var name by remember { mutableStateOf(TextFieldValue(current, TextRange(current.length))) }
+    val focus = remember { FocusRequester() }
+    fun save() { if (name.text.isNotBlank()) { onSave(name.text); onClose() } }
+    AlertDialog(
+        onClose, title = { Text("Rename container") },
+        confirmButton = { TextButton(::save, enabled = name.text.isNotBlank()) { Text("Save") } },
+        dismissButton = { TextButton(onClose) { Text("Cancel") } },
+        text = {
+            Column {
+                OutlinedTextField(
+                    name, { name = it }, Modifier.fillMaxWidth().focusRequester(focus).testTag("renameField"),
+                    label = { Text("Name") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { save() }),
+                )
+                Text("Printed QR labels keep working, but show the old name.", Modifier.padding(top = 8.dp))
+            }
+            LaunchedEffect(Unit) { focus.requestFocus() }
+        },
+    )
 }
