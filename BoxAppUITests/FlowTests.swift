@@ -31,7 +31,14 @@ final class FlowTests: XCTestCase {
         let name = app.textFields["newPlaceName"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.tap(); name.typeText(boxName)
+        let toggle = app.switches["makeLabel"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        if toggle.value as? String == "0" { toggle.switches.firstMatch.tap() } // the app remembers the choice
+        XCTAssertEqual(toggle.value as? String, "1")
         app.buttons["Create"].tap()
+        XCTAssertTrue(app.images["labelPreview"].waitForExistence(timeout: 10))
+        shot("1b-label")
+        app.buttons["Done"].tap()
         XCTAssertTrue(app.buttons["shutter"].waitForExistence(timeout: 5))
 
         app.buttons["shutter"].tap()
@@ -62,6 +69,19 @@ final class FlowTests: XCTestCase {
         shot("6-items-filtered")
         app.buttons["Show all"].tap()
 
+        app.tabBars.buttons["Browse"].tap()
+        app.buttons["QR labels"].tap()
+        XCTAssertTrue(app.buttons["Select all"].waitForExistence(timeout: 5))
+        app.buttons["Select all"].tap()
+        app.buttons["Next"].tap()
+        XCTAssertTrue(app.images["labelPreview"].waitForExistence(timeout: 5))
+        app.buttons["Print"].tap()
+        sleep(2)
+        shot("6b-print")
+        let close = app.navigationBars.buttons.matching(NSPredicate(format: "label IN {'Cancel', 'Close', 'close'}")).firstMatch
+        if close.waitForExistence(timeout: 3) { close.tap() }
+        app.terminate()
+        app.launch()
         app.tabBars.buttons["Browse"].tap()
         let search = app.searchFields.firstMatch
         search.tap(); search.typeText("Test hammer")

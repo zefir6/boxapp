@@ -24,6 +24,7 @@ private struct PlaceContents: View {
     let placeID: String?
     let startCapture: () -> Void
     @State private var creating: NewPlace?
+    @State private var showLabels = false
     @State private var refresh = 0
 
     var body: some View {
@@ -41,6 +42,9 @@ private struct PlaceContents: View {
         .navigationTitle(store.place(placeID)?.name ?? "Browse")
         .refreshable { await store.sync(); refresh += 1 }
         .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button(placeID == nil ? "QR labels" : "QR label", systemImage: "qrcode") { showLabels = true }
+            }
             if let place = store.place(placeID) {
                 ToolbarItem(placement: .primaryAction) {
                     Button("Add items here", systemImage: "camera") { store.selectPlace(place.id); startCapture() }
@@ -48,6 +52,14 @@ private struct PlaceContents: View {
             }
         }
         .sheet(item: $creating) { NewPlaceSheet(new: $0) }
+        .sheet(isPresented: $showLabels) {
+            if let placeID {
+                NavigationStack {
+                    LabelsView(placeIDs: [placeID])
+                        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showLabels = false } } }
+                }
+            } else { LabelSelectionView() }
+        }
     }
 }
 

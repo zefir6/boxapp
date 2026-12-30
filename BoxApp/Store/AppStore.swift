@@ -137,6 +137,12 @@ final class AppStore {
         return place
     }
 
+    /// Nil until the container is on the server, because its QR code points there.
+    func label(for id: String) -> PlaceLabel? {
+        guard let place = place(id), !place.isLocal, let url = settings.backend?.webURL(placeID: place.id) else { return nil }
+        return PlaceLabel(name: place.name, location: path(place.parentID), url: url)
+    }
+
     // MARK: Capturing
 
     func addCaptured(_ data: Data) async throws {

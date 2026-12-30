@@ -73,32 +73,49 @@ struct NewPlaceSheet: View {
     @State var new: NewPlace
     var onCreate: (Place) -> Void = { _ in }
     @FocusState private var nameFocused: Bool
+    @AppStorage("labelAfterCreate") private var makeLabel = false
+    /// Set while the label of the new container is shown.
+    @State private var created: Place?
+    @State private var detent = PresentationDetent.medium
 
     var body: some View {
         NavigationStack {
-            Form {
-                TextField("Name, e.g. Box 12", text: $new.name).focused($nameFocused).submitLabel(.done).onSubmit(create)
-                    .accessibilityIdentifier("newPlaceName")
-                Picker("Inside", selection: $new.parentID) {
-                    Text("Top level").tag(String?.none)
-                    ForEach(store.placeTree, id: \.place.id) { Text(store.path($0.place.id)).tag(String?.some($0.place.id)) }
-                }
-                .pickerStyle(.navigationLink)
-            }
-            .navigationTitle("New container").navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) { Button("Create", action: create).disabled(new.name.trimmed.isEmpty) }
-            }
-            .onAppear { nameFocused = true }
+            if let created {
+                LabelsView(placeIDs: [created.id])
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { finish(created) } } }
+            } else { form }
         }
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large], selection: $detent)
+        .interactiveDismissDisabled(created != nil) // swiping away would skip selecting the container
+    }
+
+    private var form: some View {
+        Form {
+            TextField("Name, e.g. Box 12", text: $new.name).focused($nameFocused).submitLabel(.done).onSubmit(create)
+                .accessibilityIdentifier("newPlaceName")
+            Picker("Inside", selection: $new.parentID) {
+                Text("Top level").tag(String?.none)
+                ForEach(store.placeTree, id: \.place.id) { Text(store.path($0.place.id)).tag(String?.some($0.place.id)) }
+            }
+            .pickerStyle(.navigationLink)
+            Toggle("Make a QR label", isOn: $makeLabel).accessibilityIdentifier("makeLabel")
+        }
+        .navigationTitle("New container").navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+            ToolbarItem(placement: .confirmationAction) { Button("Create", action: create).disabled(new.name.trimmed.isEmpty) }
+        }
+        .onAppear { nameFocused = true }
     }
 
     private func create() {
         guard !new.name.trimmed.isEmpty else { return }
         let place = store.createPlace(name: new.name, parentID: new.parentID)
+        if makeLabel { created = place; detent = .large } else { finish(place) }
+    }
+
+    private func finish(_ place: Place) {
         dismiss()
-        onCreate(place)
+        onCreate(store.place(place.id) ?? place) // it may have got its server id meanwhile
     }
 }

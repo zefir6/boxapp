@@ -29,6 +29,10 @@ Release builds never include it; enter the details under Settings.
 4. **Items**: everything on the server, newest first; search, sort by name, or show one category. **Browse** goes through
    it container by container.
 
+**QR labels**: switch on *Make a QR label* when creating a container, or tap the QR button in Browse for one or many
+containers. Print them on A4 or a label printer, or share the PDF. The code is the container's Homebox address, so the
+iPhone camera opens it directly.
+
 Containers are Homebox locations (they nest); categories are Homebox tags.
 
 ### Privatemode

@@ -25,6 +25,8 @@ protocol InventoryBackend: Sendable {
     func itemDetail(id: String) async throws -> RemoteItemDetail
     func photo(itemID: String, photoID: String) async throws -> Data
     func webURL(itemID: String) -> URL?
+    /// The container's web page; printed as a QR code on its label.
+    func webURL(placeID: String) -> URL?
 }
 
 enum BackendKind: String, CaseIterable, Identifiable, Codable, Sendable {

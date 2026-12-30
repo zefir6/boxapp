@@ -70,6 +70,7 @@ struct FakeClient: InventoryBackend {
     func itemDetail(id: String) async throws -> RemoteItemDetail { throw AppError("unused") }
     func photo(itemID: String, photoID: String) async throws -> Data { Data() }
     func webURL(itemID: String) -> URL? { nil }
+    func webURL(placeID: String) -> URL? { URL(string: "https://fake.example/location/" + placeID) }
 }
 
 struct FakeRecognizer: ItemRecognizer {
@@ -115,6 +116,17 @@ struct StoreTests {
     }
 
     var photoFiles: Int { (try? FileManager.default.contentsOfDirectory(atPath: directory.appending(path: "photos").path).count) ?? 0 }
+
+    @Test func labelNeedsServerContainer() async throws {
+        let store = makeStore()
+        let place = store.createPlace(name: "Box", parentID: nil)
+        #expect(store.label(for: place.id) == nil)
+        await store.sync()
+        for _ in 0..<100 where store.label(for: place.id) == nil { try await Task.sleep(for: .milliseconds(20)) }
+        let label = try #require(store.label(for: place.id))
+        #expect(label.name == "Box" && label.url.absoluteString == "https://fake.example/location/" + store.resolve(place.id))
+        #expect(!label.url.absoluteString.contains(Place.localPrefix))
+    }
 
     @Test func fullFlowUploadsAndCleansUp() async throws {
         let store = makeStore(.success([suggestion("Hammer", tags: ["tools", "Invented"], newTag: "Hand tools")]))

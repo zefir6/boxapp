@@ -192,6 +192,7 @@ struct HomeboxBackend: InventoryBackend {
     }
 
     func webURL(itemID: String) -> URL? { baseURL.appending(path: "item/\(itemID)") }
+    func webURL(placeID: String) -> URL? { baseURL.appending(path: "location/\(placeID)") }
 
     /// Go emits up to nanosecond precision, which ISO8601 formatters reject; seconds are enough here.
     private static func date(_ text: String?) -> Date? {
