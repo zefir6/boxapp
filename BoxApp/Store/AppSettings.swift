@@ -41,6 +41,12 @@ final class AppSettings {
 
     /// Off: nothing is ever sent to an AI and the user types everything.
     var useAI: Bool { didSet { defaults.set(useAI, forKey: "useAI") } }
+    /// Providers the user allowed to receive photos. Asked once for each.
+    private var allowedProviders: Set<String> { didSet { defaults.set(allowedProviders.sorted(), forKey: "allowedAIProviders") } }
+    /// The AI is set up, but the user has not been asked yet.
+    var needsAIConsent: Bool { useAI && !aiKey.trimmed.isEmpty && !allowedProviders.contains(aiProvider.rawValue) }
+    func allowAI() { allowedProviders.insert(aiProvider.rawValue) }
+
     /// Start the AI by itself when something reaches the inbox; otherwise it waits to be asked.
     var autoRecognize: Bool { didSet { defaults.set(autoRecognize, forKey: "autoRecognize") } }
     /// Every photo goes to the inbox as an item of its own right away, without tapping Done.
@@ -62,6 +68,7 @@ final class AppSettings {
         aiProvider = defaults.string(forKey: "aiProvider").flatMap(AIProvider.init) ?? .claude
         aiLanguage = defaults.string(forKey: "aiLanguage") ?? ""
         autoSave = defaults.bool(forKey: "autoSave")
+        allowedProviders = Set(defaults.stringArray(forKey: "allowedAIProviders") ?? [])
         useAI = defaults.object(forKey: "useAI") as? Bool ?? true
         autoRecognize = defaults.object(forKey: "autoRecognize") as? Bool ?? true
         onePhotoPerItem = defaults.bool(forKey: "onePhotoPerItem")
@@ -92,7 +99,7 @@ final class AppSettings {
     var recognizer: (any ItemRecognizer)? {
         guard useAI else { return nil }
         if let recognizerOverride { return recognizerOverride }
-        guard !aiKey.trimmed.isEmpty else { return nil }
+        guard !aiKey.trimmed.isEmpty, !needsAIConsent else { return nil }
         return aiProvider.make(apiKey: aiKey.trimmed, model: aiModel, baseURL: aiBaseURL)
     }
 

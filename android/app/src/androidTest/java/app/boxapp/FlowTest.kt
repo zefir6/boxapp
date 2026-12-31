@@ -74,9 +74,18 @@ class FlowTest {
     }
 
     private fun waitFor(text: String, seconds: Long = 15) = compose.waitUntilAtLeastOneExists(hasText(text, substring = true), seconds * 1000)
+    /** Asked once, then remembered. */
+    private fun allowAI() {
+        if (!app.store.settings.needsAIConsent) return
+        waitFor("Send photos to Anthropic?")
+        shot("0-ai-consent")
+        compose.onNodeWithText("Allow").performClick()
+        compose.waitUntilDoesNotExist(isDialog(), 5_000)
+    }
     private fun tab(name: String) = compose.onNodeWithTag("tab$name").performClick()
 
     @Test fun captureReviewSave() {
+        allowAI()
         // Starts with the list, as chosen above; it has to notice the new item by itself later.
         compose.onNodeWithTag("itemOptions").assertExists()
         tab("Capture")
@@ -182,6 +191,7 @@ class FlowTest {
 
     /** The capture and AI options, including no AI at all. */
     @Test fun options() {
+        allowAI()
         tab("Capture")
         compose.onNodeWithTag("placeButton").performClick()
         waitFor("Garage")
@@ -241,6 +251,7 @@ class FlowTest {
 
     /** Leaving the app hands unfinished work to Android, which completes it without a screen. */
     @Test fun uploadsAfterLeaving() {
+        allowAI()
         val jpeg = ByteArrayOutputStream().also {
             Bitmap.createBitmap(50, 50, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.JPEG, 90, it)
         }.toByteArray()

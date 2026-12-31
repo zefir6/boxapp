@@ -131,6 +131,7 @@ final class FlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["shutter"].waitForExistence(timeout: 5))
         app.tabBars.buttons["Settings"].tap()
 
+        flip(app, "useAI", on: true) // a failed run may have left it off
         // One photo per item, recognised only when asked.
         flip(app, "onePhotoPerItem", on: true)
         flip(app, "autoRecognize", on: false)
@@ -232,6 +233,37 @@ final class FlowTests: XCTestCase {
         XCTAssertFalse(element(app, edited).exists)
     }
 
+    /// Pictures for the App Store from the contents that scripts/appstore-screenshots.sh puts on the simulator.
+    @MainActor
+    func testStoreScreenshots() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["STORE_SCREENSHOTS"] != nil, "Run through scripts/appstore-screenshots.sh")
+        let app = XCUIApplication()
+        app.launchEnvironment = ["BOXAPP_STANDALONE": "1"]
+        app.launchArguments = ["-startTab", "items", "-labelFormat", "small"]
+        app.launch()
+        XCTAssertTrue(element(app, "Cordless drill").waitForExistence(timeout: 10))
+        sleep(2)
+        shot("1-items")
+        element(app, "Cordless drill").tap()
+        XCTAssertTrue(app.buttons["Edit"].waitForExistence(timeout: 5))
+        sleep(1)
+        shot("2-item")
+        app.tabBars.buttons["Browse"].tap()
+        element(app, "Garage").tap()
+        element(app, "Blue shelf").tap()
+        XCTAssertTrue(element(app, "Cordless drill").waitForExistence(timeout: 5))
+        sleep(1)
+        shot("3-container")
+        app.buttons["QR label"].tap()
+        XCTAssertTrue(app.images["labelPreview"].waitForExistence(timeout: 5))
+        sleep(1)
+        shot("4-label")
+        app.buttons["Done"].tap()
+        app.tabBars.buttons["Inbox"].tap()
+        sleep(1)
+        shot("5-inbox")
+    }
+
     @MainActor
     private func launch() throws -> XCUIApplication {
         let env = ProcessInfo.processInfo.environment
@@ -246,6 +278,9 @@ final class FlowTests: XCTestCase {
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let allow = springboard.buttons["Allow"]
         if allow.waitForExistence(timeout: 4) { allow.tap() }
+        // Asked once, then remembered on the simulator.
+        let consent = app.alerts.buttons["Allow"]
+        if consent.waitForExistence(timeout: 3) { shot("0-ai-consent"); consent.tap() }
         return app
     }
 
@@ -264,7 +299,9 @@ final class FlowTests: XCTestCase {
         for _ in 0..<4 where !(toggle.exists && toggle.isHittable) { app.swipeUp() }
         for _ in 0..<4 where !(toggle.exists && toggle.isHittable) { app.swipeDown() }
         if toggle.value as? String != (on ? "1" : "0") { toggle.switches.firstMatch.tap() }
-        XCTAssertEqual(toggle.value as? String, on ? "1" : "0")
+        // A busy simulator shows the change a moment after the tap.
+        let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", on ? "1" : "0"), object: toggle)
+        XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 10), .completed)
     }
 
     @MainActor

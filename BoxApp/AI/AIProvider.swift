@@ -49,6 +49,20 @@ enum AIProvider: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    /// Who receives the photos.
+    var company: String {
+        switch self {
+        case .claude: "Anthropic"
+        case .openAI: "OpenAI"
+        case .privatemode: "Privatemode (Edgeless Systems)"
+        }
+    }
+
+    var consentText: String {
+        "To name and describe your things, BoxApp sends the photos you take and the names of your categories to \(company), "
+            + "using your own API key. Their privacy policy applies. You can turn this off in Settings at any time."
+    }
+
     /// Name of the key in .env.
     var environmentKey: String {
         switch self {

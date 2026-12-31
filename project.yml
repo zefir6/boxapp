@@ -33,7 +33,6 @@ targets:
         # Opens a container from the QR label made on this phone.
         CFBundleURLTypes: [{CFBundleURLName: app.boxapp.container, CFBundleURLSchemes: [boxapp]}]
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
-        ITSAppUsesNonExemptEncryption: false
         UIRequiresFullScreen: true
         NSCameraUsageDescription: Take photos of the things you add to your inventory.
         NSLocalNetworkUsageDescription: Connect to an inventory server on your home network.

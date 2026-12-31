@@ -77,6 +77,7 @@ struct SettingsView: View {
                     }
                 }
             }
+            Section { Link("Privacy policy", destination: URL(string: "https://github.com/zefir6/boxapp/blob/main/PRIVACY.md")!) }
         }
         .navigationTitle(settings.isConnected ? "Settings" : "Welcome")
         .onChange(of: settings.aiProvider) { aiResult = nil }

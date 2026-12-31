@@ -40,6 +40,16 @@ enum class AIProvider(val title: String, val environmentKey: String, val privacy
         ),
     );
 
+    /** Who receives the photos. */
+    val company get() = when (this) {
+        Claude -> "Anthropic"
+        OpenAI -> "OpenAI"
+        Privatemode -> "Privatemode (Edgeless Systems)"
+    }
+
+    val consentText get() = "To name and describe your things, BoxApp sends the photos you take and the names of your categories to $company, " +
+        "using your own API key. Their privacy policy applies. You can turn this off in Settings at any time."
+
     private val baseURL get() = if (this == Claude) "https://api.anthropic.com" else "https://api.openai.com"
 
     fun make(apiKey: String, model: String, privatemode: PrivatemodeConnection, baseURL: String? = null): ItemRecognizer = when (this) {

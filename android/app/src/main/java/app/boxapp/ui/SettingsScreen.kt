@@ -37,6 +37,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -75,6 +76,8 @@ fun SettingsScreen() {
                 }
                 if (store.settings.backendKind != BackendKind.Local) SyncSection()
             }
+            val links = LocalUriHandler.current
+            TextButton({ links.openUri("https://github.com/zefir6/boxapp/blob/main/PRIVACY.md") }) { Text("Privacy policy") }
         }
     }
 }

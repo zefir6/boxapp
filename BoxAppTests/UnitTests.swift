@@ -46,6 +46,8 @@ struct UnitTests {
         #expect(settings.recognizer == nil) // no key yet
         settings.aiKey = "p"
         settings.aiModel = "deepseek-flash-latest"
+        #expect(settings.needsAIConsent && settings.recognizer == nil) // nothing is sent before the user agrees
+        settings.allowAI()
         #expect(settings.recognizer is ChatCompletionsRecognizer)
         settings.aiProvider = .openAI
         #expect(settings.aiKey.isEmpty && settings.aiModel == "gpt-6.2-sol")
@@ -54,6 +56,10 @@ struct UnitTests {
         #expect(reloaded.aiProvider == .openAI)
         reloaded.aiProvider = .privatemode
         #expect(reloaded.aiModel == "deepseek-flash-latest")
+        #expect(!reloaded.needsAIConsent)
+        reloaded.aiProvider = .claude
+        reloaded.aiKey = "c"
+        #expect(reloaded.needsAIConsent) // each company is asked about separately
     }
 
     /// Full HTTP round trip against scripts/fake_ai.py, which validates each provider's request format.

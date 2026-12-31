@@ -46,6 +46,12 @@ struct RootView: View {
                     NavigationStack { SettingsView() }
                 }
             }
+            // Not while the key is still being typed in Settings.
+            .alert("Send photos to \(store.settings.aiProvider.company)?",
+                   isPresented: .constant(store.settings.needsAIConsent && tab != .settings)) {
+                Button("Allow") { store.settings.allowAI(); store.resume() }
+                Button("Don't use AI", role: .cancel) { store.settings.useAI = false }
+            } message: { Text(store.settings.aiProvider.consentText) }
             .onOpenURL { link in
                 guard let place = store.place(link: link) else { return }
                 opened = place

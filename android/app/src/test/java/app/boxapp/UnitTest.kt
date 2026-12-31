@@ -57,6 +57,8 @@ class UnitTest {
         assertNull(settings.recognizer) // no key yet
         settings.aiKey = "p"
         settings.aiModel = "deepseek-flash-latest"
+        assertTrue(settings.needsAIConsent && settings.recognizer == null) // nothing is sent before the user agrees
+        settings.allowAI()
         assertTrue(settings.recognizer is ChatCompletionsRecognizer)
         settings.aiProvider = AIProvider.OpenAI
         assertEquals("", settings.aiKey)
@@ -67,6 +69,10 @@ class UnitTest {
         reloaded.aiProvider = AIProvider.Privatemode
         assertEquals("deepseek-flash-latest", reloaded.aiModel)
         assertEquals("p", reloaded.aiKey)
+        assertTrue(!reloaded.needsAIConsent)
+        reloaded.aiProvider = AIProvider.Claude
+        reloaded.aiKey = "c"
+        assertTrue(reloaded.needsAIConsent) // each company is asked about separately
     }
 
     @Test fun developerEnvironmentNeverReplacesWhatTheUserEntered() {

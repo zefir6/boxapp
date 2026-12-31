@@ -77,6 +77,12 @@ class AppSettings(
         get() = aiWanted
         set(value) { aiWanted = value; prefs["useAI"] = value.toString() }
 
+    /** Providers the user allowed to receive photos. Asked once for each. */
+    private var allowedProviders by mutableStateOf(prefs["allowedAIProviders"].split(',').toSet())
+    /** The AI is set up, but the user has not been asked yet. */
+    val needsAIConsent get() = useAI && aiKey.isNotBlank() && provider.name !in allowedProviders
+    fun allowAI() { allowedProviders = allowedProviders + provider.name; prefs["allowedAIProviders"] = allowedProviders.joinToString(",") }
+
     /** Start the AI by itself when something reaches the inbox; otherwise it waits to be asked. */
     var autoRecognize: Boolean
         get() = recognizeUnasked
@@ -107,7 +113,7 @@ class AppSettings(
         }
 
     val recognizer: ItemRecognizer?
-        get() = if (!useAI) null else recognizerOverride ?: aiKey.trim().ifEmpty { null }?.let { provider.make(it, aiModel, privatemode, aiBaseURL) }
+        get() = if (!useAI) null else recognizerOverride ?: aiKey.trim().takeIf { it.isNotEmpty() && !needsAIConsent }?.let { provider.make(it, aiModel, privatemode, aiBaseURL) }
 
     suspend fun checkAIKey() = provider.checkKey(aiKey.trim(), privatemode, aiBaseURL)
 

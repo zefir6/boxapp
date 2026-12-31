@@ -40,6 +40,7 @@ class StandaloneTest {
     private val standalone = object : ExternalResource() {
         override fun before() = instrumentation.runOnMainSync {
             app.store.useThisPhone()
+            app.store.settings.allowAI() // another test covers the question
             app.store.settings.startTab = Tab.Browse
         }
         // The other tests share this process and expect a server.
