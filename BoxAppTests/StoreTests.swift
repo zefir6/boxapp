@@ -106,6 +106,14 @@ struct FakeRecognizer: ItemRecognizer {
     func recognize(jpegs: [Data], context: RecognitionContext) async throws -> [Suggestion] { try result.get() }
 }
 
+actor AskedLanguages: ItemRecognizer {
+    var languages: [String] = []
+    func recognize(jpegs: [Data], context: RecognitionContext) async throws -> [Suggestion] {
+        languages.append(context.language)
+        return []
+    }
+}
+
 @MainActor
 func testPhoto() -> Data {
     UIGraphicsImageRenderer(size: CGSize(width: 40, height: 30)).jpegData(withCompressionQuality: 0.8) { context in
@@ -123,7 +131,7 @@ struct StoreTests {
     let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
 
     func makeStore(_ recognition: Result<[Suggestion], any Error>? = nil, autoSave: Bool = false) -> AppStore {
-        let settings = AppSettings(defaults: UserDefaults(suiteName: UUID().uuidString)!, usesKeychain: false)
+        let settings = AppSettings(defaults: UserDefaults(suiteName: UUID().uuidString)!, usesKeychain: false, library: directory.appending(path: "library"))
         settings.autoSave = autoSave
         settings.backendOverride = FakeClient(server: server)
         settings.recognizerOverride = recognition.map { FakeRecognizer(result: $0) }
@@ -472,6 +480,123 @@ struct StoreTests {
         #expect(created.map(\.item.name) == ["Lamp", "Rope"])
         #expect(created.map(\.item.placeID) == ["p1", "p1"])
         #expect(await server.photos["i2"] == nil)
+    }
+
+    @Test func answersInThePhonesLanguageUnlessToldOtherwise() async throws {
+        #expect(RecognitionContext.phoneLanguage(["pl-PL", "en-US"]) == "Polish (Poland)")
+        #expect(RecognitionContext.phoneLanguage([]) == "English")
+        let context = RecognitionContext(existingTags: ["Tools"], multiple: false, language: "Polish (Poland)")
+        #expect(RecognitionPrompt.text(context).contains("newTag in Polish (Poland)"))
+
+        let store = makeStore()
+        let asked = AskedLanguages()
+        store.settings.recognizerOverride = asked
+        for (index, language) in ["", "Klingon"].enumerated() {
+            store.settings.aiLanguage = language
+            try await store.addCaptured(testPhoto())
+            store.finishCapture(multiple: false)
+            for _ in 0..<300 where await asked.languages.count == index { try await Task.sleep(for: .milliseconds(10)) }
+        }
+        #expect(await asked.languages == [RecognitionContext.phoneLanguage(), "Klingon"])
+    }
+
+    /// No server set up, as after installing.
+    func makeStandalone() -> AppStore {
+        let store = makeStore()
+        store.settings.backendOverride = nil
+        return store
+    }
+
+    func addItem(_ store: AppStore, _ name: String, tags: [String] = [], in place: Place) async throws {
+        try await store.addCaptured(testPhoto())
+        let id = try #require(store.finishCapture(multiple: false))
+        store.update(id) { $0.name = name; $0.tags = tags; $0.placeID = store.resolve(place.id) }
+        store.save([id])
+        try await wait("saved") { store.draft(id) == nil }
+    }
+
+    @Test func worksWithoutAServer() async throws {
+        let store = makeStandalone()
+        #expect(store.settings.backendKind == .local && store.settings.isConnected)
+        let garage = store.createPlace(name: "Garage", parentID: nil)
+        let box = store.createPlace(name: "Box", parentID: garage.id)
+        try await addItem(store, "Młotek", tags: ["Tools"], in: box)
+        try await addItem(store, "Drill", in: garage)
+        #expect(store.syncError == nil)
+
+        // Everything is still there after a restart.
+        let again = makeStandalone()
+        await again.sync()
+        let backend = try #require(again.editableBackend)
+        #expect(again.children(of: nil).map(\.name) == ["Garage"])
+        func names(_ filter: ItemFilter) async throws -> [String] { try await backend.items(filter, page: 1).items.map(\.name) }
+        #expect(try await names(ItemFilter(order: .newest)) == ["Drill", "Młotek"])
+        #expect(try await names(ItemFilter(query: "TOOL mło")) == ["Młotek"])
+        #expect(try await names(ItemFilter(tagID: again.state.tags[0].id)) == ["Młotek"])
+        let savedGarage = try #require(again.children(of: nil).first), savedBox = try #require(again.children(of: savedGarage.id).first)
+        #expect(try await names(ItemFilter(placeID: savedGarage.id)) == ["Drill"])
+        let hammer = try await backend.items(ItemFilter(placeID: savedBox.id), page: 1).items[0]
+        #expect(try await !backend.photo(itemID: hammer.id, photoID: #require(hammer.imageID)).isEmpty)
+        let label = try #require(again.label(for: savedBox.id))
+        #expect(again.place(link: label.url)?.id == savedBox.id)
+
+        // Change and delete.
+        var draft = ItemEditor(detail: try await backend.itemDetail(id: hammer.id)).draft
+        #expect(draft.placeID == savedBox.id && draft.tags == ["Tools"])
+        draft.name = "Hammer"; draft.quantity = 3; draft.tags = ["New"]; draft.placeID = savedGarage.id
+        try await again.updateItem(hammer.id, from: draft)
+        let changed = try await backend.itemDetail(id: hammer.id)
+        #expect(changed.item.name == "Hammer" && changed.item.quantity == 3 && changed.item.tagNames == ["New"] && changed.item.placeName == "Garage")
+        #expect(changed.photoIDs.count == 1)
+        await #expect(throws: AppError.self) { try await again.deletePlace(savedGarage.id) }
+        try await again.deletePlace(savedBox.id)
+        #expect(again.place(savedBox.id) == nil)
+        try await again.deleteItem(hammer.id)
+        #expect(try await names(ItemFilter()) == ["Drill"])
+        let files = try FileManager.default.contentsOfDirectory(atPath: directory.appending(path: "library/photos").path)
+        #expect(files.count == 1)
+    }
+
+    @Test func movesFromThePhoneToAServer() async throws {
+        let store = makeStandalone()
+        let shed = store.createPlace(name: "Shed", parentID: nil)
+        let box = store.createPlace(name: "Box", parentID: shed.id)
+        try await addItem(store, "Rake", tags: ["Tools", "Garden"], in: box)
+        store.selectPlace(store.resolve(box.id))
+        let link = try #require(store.label(for: box.id)).url
+        try await store.addCaptured(testPhoto()) // still being worked on during the switch
+        let unfinished = try #require(store.finishCapture(multiple: false))
+
+        await server.set(offline: true)
+        store.settings.backendOverride = FakeClient(server: server)
+        try await store.useHomebox(url: "https://box.example.com", token: "t", movingLibrary: true)
+        try await wait("offline") { store.syncError != nil && !store.isSyncing }
+        #expect(store.state.drafts.count == 2) // nothing is lost without a connection
+        #expect(try await store.settings.library.contents().items.isEmpty)
+
+        await server.set(offline: false)
+        await store.sync()
+        try await wait("moved") { store.state.drafts.count == 1 }
+        let places = await server.placesList, created = await server.created, tags = await server.tagsList
+        #expect(places.map(\.name) == ["Garage", "Shed", "Box"])
+        #expect(places[2].parentID == places[1].id)
+        #expect(created.map(\.item.name) == ["Rake"] && created[0].item.placeID == places[2].id)
+        #expect(Set(created[0].item.tagIDs) == Set(tags.map(\.id)) && tags.map(\.name) == ["Tools", "Garden"])
+        #expect(await server.photos["i1"]?.count == 1)
+        #expect(store.draft(unfinished)?.placeID == places[2].id)
+        #expect(store.currentPlace?.id == places[2].id)
+        #expect(store.place(link: link)?.id == places[2].id) // the printed label still works
+    }
+
+    @Test func neverReplacesAnUnreadableLibrary() async throws {
+        let folder = directory.appending(path: "library"), file = folder.appending(path: "library.json")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("broken".utf8).write(to: file)
+        let store = makeStandalone()
+        store.createPlace(name: "Garage", parentID: nil)
+        try await wait("error") { store.syncError != nil }
+        #expect(try String(contentsOf: file, encoding: .utf8) == "broken")
+        #expect(store.state.pendingPlaces.count == 1)
     }
 
     @Test func captureOptionsAreRemembered() {

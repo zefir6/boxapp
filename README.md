@@ -1,7 +1,7 @@
 # BoxApp
 
-iOS and Android app for getting things into [Homebox](https://homebox.software) quickly: pick a container, keep shooting,
-and let AI fill in names, descriptions and categories.
+iOS and Android app for keeping track of your things: pick a container, keep shooting, and let AI fill in names,
+descriptions and categories. It works on its own, or with a [Homebox](https://homebox.software) server.
 
 ## Run it
 
@@ -31,7 +31,7 @@ Release builds never include it; enter the details under Settings.
 
 | `.env` key | |
 |---|---|
-| `HOMEBOX_URL`, `HOMEBOX_API` | Homebox 0.27 or newer, and an API key |
+| `HOMEBOX_URL`, `HOMEBOX_API` | optional; without them the app starts without a server. Homebox 0.27 or newer, and an API key |
 | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `PRIVATEMODE_API_KEY` | optional, any of them; can also be entered in Settings |
 
 ## How it works
@@ -48,12 +48,18 @@ Release builds never include it; enter the details under Settings.
 *Done*. The AI starts as soon as something is in the Inbox; switch off *Recognise automatically* to start it yourself with
 *Recognise all*, which also picks up photos taken before an AI key was entered.
 
+The AI writes in the phone's language, unless you enter another one under *Settings › Language*.
+
 **Without AI**: enter no key, or switch off *Settings › Use AI*. *Done* then opens the item for you to fill in. The + in the
 Inbox adds an item without a photo.
 
+**Without a server** (the default): containers, items and photos are stored on the phone (`LocalBackend`), where items can also be
+edited and deleted. *Settings › Items are kept › In Homebox* connects a server and offers to move everything there. An
+iPhone backup includes the inventory; Android's cloud backup includes it without the photos.
+
 **QR labels**: switch on *Make a QR label* when creating a container, or tap the QR button in Browse for one or many
 containers. Print them on A4 or a label printer, or share the PDF. The code is the container's Homebox address, so the
-iPhone camera opens it directly.
+iPhone camera opens it directly. Without a server it is a `boxapp://` link that opens the app, and it keeps working after moving to Homebox.
 
 Containers are Homebox locations (they nest); categories are Homebox tags.
 
@@ -68,7 +74,7 @@ The SDK (MIT, 29 MB) is downloaded at build time by `scripts/fetch-privatemode.s
 
 ## Extending
 
-- Another inventory app: implement `InventoryBackend` (`BoxApp/Core/InventoryBackend.swift`) and add a `BackendKind` case.
+- Another inventory app: implement `InventoryBackend` (`BoxApp/Core/InventoryBackend.swift`), add a `BackendKind` case and return it from `AppSettings.backend`.
 - Another AI: add an `AIProvider` case (`BoxApp/AI/AIProvider.swift`). OpenAI-compatible services can reuse `ChatCompletionsRecognizer`.
 
 ## Tests

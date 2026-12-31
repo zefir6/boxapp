@@ -20,6 +20,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,7 +39,7 @@ private val Tab.icon get() = when (this) {
 }
 
 @Composable
-fun Root() {
+fun Root(link: String? = null, onLinkOpened: () -> Unit = {}) {
     val store = LocalStore.current
     if (!store.settings.isConnected) return SettingsScreen()
 
@@ -46,6 +47,11 @@ fun Root() {
     // Kept here so that switching tabs does not lose the place in a list.
     val items = remember { ItemsState() }
     val browse = remember { BrowseState() }
+    LaunchedEffect(link) {
+        if (link == null) return@LaunchedEffect
+        store.placeForLink(link)?.let { browse.open(it.id); tab = Tab.Browse }
+        onLinkOpened()
+    }
     BackHandler(tab != store.settings.startTab) { tab = store.settings.startTab }
     Scaffold(
         contentWindowInsets = WindowInsets(0),

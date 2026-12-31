@@ -1,0 +1,5 @@
+<!-- Google's cloud backup drops everything over 25 MB, so photos only move directly from phone to phone. -->
+<data-extraction-rules>
+    <cloud-backup><include domain="file" path="library/library.json" /></cloud-backup>
+    <device-transfer><include domain="file" path="library" /></device-transfer>
+</data-extraction-rules>

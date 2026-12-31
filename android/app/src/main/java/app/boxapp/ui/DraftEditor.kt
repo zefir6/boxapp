@@ -31,6 +31,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,21 +43,22 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import app.boxapp.core.Draft
 import app.boxapp.core.Draft.Phase
+import app.boxapp.core.RemoteItemDetail
 import app.boxapp.core.clipped
+import app.boxapp.core.isCancelled
 import app.boxapp.core.matches
+import app.boxapp.core.text
+import kotlinx.coroutines.launch
 
 @Composable
 fun DraftEditor(id: String, onClose: () -> Unit) {
     val store = LocalStore.current
     val draft = store.draft(id)
     val editable = draft != null && store.uploadingID != id
-    var pickingPlace by remember { mutableStateOf(false) }
     fun change(change: (Draft) -> Draft) = store.update(id, change)
 
     // Editing takes an item back out of the upload queue so half-typed changes are not sent.
     LaunchedEffect(id) { if (draft?.phase == Phase.Queued && editable) change { it.copy(phase = Phase.Review) } }
-
-    val naming = remember { FocusRequester() }
 
     FullScreen("Item", onClose, actions = {
         TextButton({ store.save(listOf(id)); onClose() }, enabled = editable && draft.canSave) { Text("Save") }
@@ -69,28 +71,64 @@ fun DraftEditor(id: String, onClose: () -> Unit) {
             if (store.unrecognizedDrafts.any { it.id == id }) {
                 TextButton({ store.recognize(listOf(id)) }, Modifier.padding(horizontal = 8.dp)) { Text("Recognise") }
             }
-            Field("Name", draft.name, editable, Modifier.focusRequester(naming).testTag("draftName")) { text -> change { it.copy(name = text) } }
-            // Without help from the AI the name is what has to be typed.
-            LaunchedEffect(id) { if (draft.name.isEmpty() && (draft.photos.isEmpty() || store.settings.recognizer == null)) naming.requestFocus() }
-            Field("Description", draft.details, editable) { text -> change { it.copy(details = text) } }
-            Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Quantity: ${draft.quantity}", Modifier.weight(1f))
-                IconButton({ change { it.copy(quantity = it.quantity - 1) } }, enabled = editable && draft.quantity > 1) { Icon(Icons.Rounded.Remove, "Fewer") }
-                IconButton({ change { it.copy(quantity = it.quantity + 1) } }, enabled = editable && draft.quantity < 9999) { Icon(Icons.Rounded.Add, "More") }
-            }
-            ListRow(
-                { Text("Container") }, Modifier.clickable(editable) { pickingPlace = true },
-                supportingContent = { if (draft.placeID == null) Text("Choose", color = warning) else Text(store.path(draft.placeID)) },
-            )
-            SectionTitle("Categories")
-            Categories(draft, editable, ::change)
-            SectionTitle("Details")
-            Field("Manufacturer", draft.manufacturer, editable) { text -> change { it.copy(manufacturer = text) } }
-            Field("Model", draft.modelNumber, editable) { text -> change { it.copy(modelNumber = text) } }
+            DraftFields(draft, editable, startsNaming = draft.name.isEmpty() && (draft.photos.isEmpty() || store.settings.recognizer == null), change = ::change)
             TextButton({ store.delete(id); onClose() }, Modifier.padding(horizontal = 8.dp), editable) { Text("Delete", color = MaterialTheme.colorScheme.error) }
         }
     }
-    if (pickingPlace) PlacePicker(draft?.placeID, { pickingPlace = false }) { place -> change { it.copy(placeID = place) } }
+}
+
+/** What can be filled in about an item. */
+@Composable
+private fun DraftFields(draft: Draft, editable: Boolean, startsNaming: Boolean = false, change: ((Draft) -> Draft) -> Unit) {
+    val store = LocalStore.current
+    val naming = remember { FocusRequester() }
+    var pickingPlace by remember { mutableStateOf(false) }
+    Field("Name", draft.name, editable, Modifier.focusRequester(naming).testTag("draftName")) { text -> change { it.copy(name = text) } }
+    // Without help from the AI the name is what has to be typed.
+    LaunchedEffect(Unit) { if (startsNaming) naming.requestFocus() }
+    Field("Description", draft.details, editable) { text -> change { it.copy(details = text) } }
+    Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("Quantity: ${draft.quantity}", Modifier.weight(1f))
+        IconButton({ change { it.copy(quantity = it.quantity - 1) } }, enabled = editable && draft.quantity > 1) { Icon(Icons.Rounded.Remove, "Fewer") }
+        IconButton({ change { it.copy(quantity = it.quantity + 1) } }, enabled = editable && draft.quantity < 9999) { Icon(Icons.Rounded.Add, "More") }
+    }
+    ListRow(
+        { Text("Container") }, Modifier.clickable(editable) { pickingPlace = true },
+        supportingContent = { if (draft.placeID == null) Text("Choose", color = warning) else Text(store.path(draft.placeID)) },
+    )
+    SectionTitle("Categories")
+    Categories(draft, editable, change)
+    SectionTitle("Details")
+    Field("Manufacturer", draft.manufacturer, editable) { text -> change { it.copy(manufacturer = text) } }
+    Field("Model", draft.modelNumber, editable) { text -> change { it.copy(modelNumber = text) } }
+    if (pickingPlace) PlacePicker(draft.placeID, { pickingPlace = false }) { place -> change { it.copy(placeID = place) } }
+}
+
+/** Changes an item that is already stored. Only for backends that allow it; Homebox has its own web page for that. */
+@Composable
+fun ItemEditor(detail: RemoteItemDetail, onClose: () -> Unit) {
+    val store = LocalStore.current
+    val scope = rememberCoroutineScope()
+    var draft by remember {
+        mutableStateOf(detail.item.run {
+            Draft(photos = emptyList(), placeID = detail.placeID, name = name, details = description, quantity = quantity, tags = tagNames,
+                manufacturer = detail.manufacturer, modelNumber = detail.modelNumber, phase = Phase.Review)
+        })
+    }
+    var saving by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    fun save() = scope.launch {
+        saving = true
+        try { store.updateItem(detail.item.id, draft); onClose() } catch (failure: Exception) {
+            if (failure.isCancelled) throw failure else error = failure.text
+        } finally { saving = false }
+    }
+    FullScreen("Edit item", onClose, actions = { TextButton({ save() }, enabled = draft.canSave && !saving) { Text("Save") } }) { padding ->
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(padding).padding(vertical = 8.dp), Arrangement.spacedBy(8.dp)) {
+            error?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = warning) }
+            DraftFields(draft, !saving) { draft = it(draft) }
+        }
+    }
 }
 
 @Composable

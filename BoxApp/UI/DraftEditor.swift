@@ -8,10 +8,6 @@ struct DraftEditor: View {
     @Environment(\.dismiss) private var dismiss
     let id: UUID
 
-    @State private var pickingPlace = false
-    @State private var newTag = ""
-    @FocusState private var naming: Bool
-
     var body: some View {
         NavigationStack {
             if let draft = store.draft(id) {
@@ -40,29 +36,7 @@ struct DraftEditor: View {
                     Button("Recognise", systemImage: "sparkles") { store.recognize([id]) }
                 }
             }
-            Section {
-                TextField("Name", text: binding(\.name, ""), axis: .vertical).font(.headline).focused($naming).accessibilityIdentifier("draftName")
-                TextField("Description", text: binding(\.details, ""), axis: .vertical).lineLimit(2...8)
-                Stepper("Quantity: \(draft.quantity)", value: binding(\.quantity, 1), in: 1...9999)
-                Button { pickingPlace = true } label: {
-                    LabeledContent("Container") {
-                        Text(draft.placeID == nil ? "Choose" : store.path(draft.placeID))
-                            .foregroundStyle(draft.placeID == nil ? Color.orange : Color.secondary)
-                    }
-                }
-                .foregroundStyle(Color.primary)
-            }
-            Section("Categories") {
-                tags(draft)
-                HStack {
-                    TextField("New category", text: $newTag).onSubmit(addTag)
-                    Button("Add", action: addTag).disabled(newTag.trimmed.isEmpty)
-                }
-            }
-            Section("Details") {
-                TextField("Manufacturer", text: binding(\.manufacturer, ""))
-                TextField("Model", text: binding(\.modelNumber, "")).autocorrectionDisabled()
-            }
+            DraftFields(draft: Binding { store.draft(id) ?? draft } set: { new in store.update(id) { $0 = new } }, startsNaming: startsNaming(draft))
             Section {
                 Button("Delete", role: .destructive) { store.delete(id); dismiss() }
             }
@@ -75,32 +49,74 @@ struct DraftEditor: View {
                 Button("Save") { store.save([id]); dismiss() }.disabled(!draft.canSave || store.uploadingID == id)
             }
         }
-        .sheet(isPresented: $pickingPlace) {
-            PlacePicker(selection: draft.placeID) { place in store.update(id) { $0.placeID = place } }
-        }
         .onAppear {
-            // Without help from the AI the name is what has to be typed.
-            if draft.name.isEmpty, draft.photos.isEmpty || store.settings.recognizer == nil { naming = true }
             // Editing takes an item back out of the upload queue so half-typed changes are not sent.
             if draft.phase == .queued, store.uploadingID != id { store.update(id) { $0.phase = .review } }
         }
     }
 
-    private func tags(_ draft: Draft) -> some View {
+    /// Without help from the AI the name is what has to be typed.
+    private func startsNaming(_ draft: Draft) -> Bool {
+        draft.name.isEmpty && (draft.photos.isEmpty || store.settings.recognizer == nil)
+    }
+}
+
+/// What can be filled in about an item, as sections of a form.
+struct DraftFields: View {
+    @Environment(AppStore.self) private var store
+    @Binding var draft: Draft
+    var startsNaming = false
+
+    @State private var pickingPlace = false
+    @State private var newTag = ""
+    @FocusState private var naming: Bool
+    @State private var hasNamed = false
+
+    var body: some View {
+        Section {
+            TextField("Name", text: $draft.name, axis: .vertical).font(.headline).focused($naming).accessibilityIdentifier("draftName")
+                .onAppear {
+                    if startsNaming, !hasNamed { naming = true }
+                    hasNamed = true // not again when it scrolls back into view
+                }
+            TextField("Description", text: $draft.details, axis: .vertical).lineLimit(2...8)
+            Stepper("Quantity: \(draft.quantity)", value: $draft.quantity, in: 1...9999)
+            Button { pickingPlace = true } label: {
+                LabeledContent("Container") {
+                    Text(draft.placeID == nil ? "Choose" : store.path(draft.placeID))
+                        .foregroundStyle(draft.placeID == nil ? Color.orange : Color.secondary)
+                }
+            }
+            .foregroundStyle(Color.primary)
+            .sheet(isPresented: $pickingPlace) { PlacePicker(selection: draft.placeID) { draft.placeID = $0 } }
+        }
+        Section("Categories") {
+            tags
+            HStack {
+                TextField("New category", text: $newTag).onSubmit(addTag)
+                Button("Add", action: addTag).disabled(newTag.trimmed.isEmpty)
+            }
+        }
+        Section("Details") {
+            TextField("Manufacturer", text: $draft.manufacturer)
+            TextField("Model", text: $draft.modelNumber).autocorrectionDisabled()
+        }
+    }
+
+    private var tags: some View {
         let known = store.state.tags.map(\.name)
         let all = known + draft.tags.filter { tag in !known.contains { $0.matches(tag) } }
         return FlowLayout {
             ForEach(all, id: \.self) { tag in
                 let selected = draft.tags.contains { $0.matches(tag) }
                 chip(tag, selected: selected) {
-                    store.update(id) { draft in
-                        if selected { draft.tags.removeAll { $0.matches(tag) } } else { draft.tags.append(tag) }
-                    }
+                    if selected { draft.tags.removeAll { $0.matches(tag) } } else { draft.tags.append(tag) }
                 }
             }
             if let suggestion = draft.suggestedTag {
                 chip("+ \(suggestion)", selected: false, highlighted: true) {
-                    store.update(id) { $0.tags.append(suggestion); $0.suggestedTag = nil }
+                    draft.tags.append(suggestion)
+                    draft.suggestedTag = nil
                 }
             }
         }
@@ -121,11 +137,7 @@ struct DraftEditor: View {
     private func addTag() {
         let tag = newTag.trimmed.clipped(255)
         guard !tag.isEmpty else { return }
-        store.update(id) { draft in if !draft.tags.contains(where: { $0.matches(tag) }) { draft.tags.append(tag) } }
+        if !draft.tags.contains(where: { $0.matches(tag) }) { draft.tags.append(tag) }
         newTag = ""
-    }
-
-    private func binding<T>(_ key: WritableKeyPath<Draft, T> & Sendable, _ fallback: T) -> Binding<T> {
-        Binding { store.draft(id)?[keyPath: key] ?? fallback } set: { value in store.update(id) { $0[keyPath: key] = value } }
     }
 }

@@ -6,8 +6,6 @@ enum RecognitionPrompt {
         let scope = context.multiple
             ? "The photos show several different things. Return one entry per distinct kind of object the owner would want to find later; group identical objects using quantity. Ignore the background, furniture and the box or shelf holding them."
             : "All photos show the same single item, possibly from different angles or with its label. Return exactly one entry, for the main subject. Ignore the background."
-        let language = context.language.map { "Write name, description and newTag in \($0)." }
-            ?? "Write name, description and newTag in the language the existing tags are written in."
         let tags = context.existingTags.isEmpty ? "(none)" : context.existingTags.joined(separator: "\n")
         return """
         These photos are for a home inventory. The entries are used to search for things later.
@@ -20,7 +18,7 @@ enum RecognitionPrompt {
         - newTag: a short general category, only if no existing tag fits; otherwise null.
         - manufacturer, modelNumber: only if legible or unmistakable in the photo; otherwise an empty string.
 
-        \(language)
+        Write name, description and newTag in \(context.language), even if the existing tags are in another language.
 
         Existing tags:
         \(tags)

@@ -1,10 +1,16 @@
 package app.boxapp
 
 import app.boxapp.ai.ItemRecognizer
+import app.boxapp.ai.RecognitionContext
+import app.boxapp.ai.RecognitionPrompt
 import app.boxapp.ai.Suggestion
+import app.boxapp.ai.phoneLanguage
+import app.boxapp.backend.BackendKind
 import app.boxapp.core.AppError
 import app.boxapp.core.Draft
 import app.boxapp.core.Draft.Phase
+import app.boxapp.core.ItemFilter
+import app.boxapp.core.ItemOrder
 import app.boxapp.core.MemoryPrefs
 import app.boxapp.core.Place
 import app.boxapp.store.AppStore
@@ -12,6 +18,7 @@ import app.boxapp.store.PhotoStore
 import app.boxapp.store.Tab
 import java.io.File
 import java.io.IOException
+import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
@@ -41,7 +48,7 @@ class StoreTest {
     private fun recognizes(vararg suggestions: Suggestion) = ItemRecognizer { _, _ -> suggestions.toList() }
 
     private fun makeStore(recognizer: ItemRecognizer? = null, autoSave: Boolean = false): AppStore {
-        val settings = settings()
+        val settings = settings(library = File(folder.root, "library"))
         settings.autoSave = autoSave
         settings.backendOverride = server
         settings.recognizerOverride = recognizer
@@ -388,6 +395,110 @@ class StoreTest {
         wait("upload") { store.state.drafts.isEmpty() }
         assertEquals(listOf("Lamp" to "p1", "Rope" to "p1"), server.created.map { it.item.name to it.item.placeID })
         assertNull(server.photos["i2"])
+    }
+
+    @Test fun answersInThePhonesLanguageUnlessToldOtherwise() = test {
+        assertEquals("Polish (Poland)", phoneLanguage(Locale.forLanguageTag("pl-PL")))
+        assertTrue("newTag in Polish" in RecognitionPrompt.text(RecognitionContext(listOf("Tools"), false, "Polish")))
+
+        val asked = mutableListOf<String>()
+        val store = makeStore({ _, context -> asked += context.language; emptyList() })
+        capture(store)
+        store.settings.aiLanguage = "Klingon"
+        capture(store)
+        assertEquals(listOf(phoneLanguage(), "Klingon"), asked)
+    }
+
+    /** No server set up, as after installing. */
+    private fun makeStandalone() = makeStore().also { it.settings.backendOverride = null }
+
+    private suspend fun addItem(store: AppStore, name: String, place: Place, tags: List<String> = emptyList()) {
+        store.addCaptured(byteArrayOf(1, 2))
+        val id = store.finishCapture(false)!!
+        store.update(id) { it.copy(name = name, tags = tags, placeID = store.resolve(place.id)) }
+        store.save(listOf(id))
+        wait("saved") { store.draft(id) == null }
+        delay(5) // "newest first" needs different times
+    }
+
+    @Test fun worksWithoutAServer() = test {
+        val store = makeStandalone()
+        assertEquals(BackendKind.Local, store.settings.backendKind)
+        val garage = store.createPlace("Garage", null)
+        val box = store.createPlace("Box", garage.id)
+        addItem(store, "Młotek", box, listOf("Tools"))
+        addItem(store, "Drill", garage)
+        assertNull(store.syncError)
+
+        // Everything is still there after a restart.
+        val again = makeStandalone()
+        again.sync()
+        val backend = again.editableBackend!!
+        suspend fun names(filter: ItemFilter = ItemFilter()) = backend.items(filter, 1).items.map { it.name }
+        assertEquals(listOf("Drill", "Młotek"), names(ItemFilter(order = ItemOrder.Newest)))
+        assertEquals(listOf("Młotek"), names(ItemFilter("TOOL mlo")))
+        assertEquals(listOf("Młotek"), names(ItemFilter(tagID = again.state.tags.single().id)))
+        val savedGarage = again.children(null).single()
+        val savedBox = again.children(savedGarage.id).single()
+        assertEquals(listOf("Drill"), names(ItemFilter(placeID = savedGarage.id)))
+        val hammer = backend.items(ItemFilter(placeID = savedBox.id), 1).items.single()
+        assertEquals(2, backend.photo(hammer.id, hammer.imageID!!).size)
+        assertEquals(savedBox, again.placeForLink(again.label(savedBox.id)!!.url))
+        assertNull(again.placeForLink("https://example.com"))
+
+        // Change and delete.
+        val draft = Draft(photos = emptyList(), name = "Hammer", quantity = 3, tags = listOf("New"), placeID = savedGarage.id)
+        again.updateItem(hammer.id, draft)
+        val changed = backend.itemDetail(hammer.id)
+        assertEquals(listOf("Hammer", 3, listOf("New"), "Garage"), changed.item.run { listOf(name, quantity, tagNames, placeName) })
+        assertEquals(1, changed.photoIDs.size)
+        assertTrue(runCatching { again.deletePlace(savedGarage.id) }.exceptionOrNull() is AppError)
+        again.deletePlace(savedBox.id)
+        assertNull(again.place(savedBox.id))
+        again.deleteItem(hammer.id)
+        assertEquals(listOf("Drill"), names())
+        assertEquals(1, File(folder.root, "library/photos").list()!!.size)
+    }
+
+    @Test fun movesFromThePhoneToAServer() = test {
+        val store = makeStandalone()
+        val shed = store.createPlace("Shed", null)
+        val box = store.createPlace("Box", shed.id)
+        addItem(store, "Rake", box, listOf("Tools", "Garden"))
+        store.selectPlace(store.resolve(box.id))
+        val link = store.label(box.id)!!.url
+        store.addCaptured(byteArrayOf(1, 2)) // still being worked on during the switch
+        val unfinished = store.finishCapture(false)!!
+
+        server.offline = true
+        store.settings.backendOverride = server
+        store.useHomebox("https://box.example.com", "t", movingLibrary = true)
+        wait("offline") { store.syncError != null && !store.isSyncing }
+        assertEquals(2, store.state.drafts.size) // nothing is lost without a connection
+        assertTrue(store.settings.library.contents().items.isEmpty())
+
+        server.offline = false
+        store.sync()
+        wait("moved") { store.state.drafts.size == 1 }
+        assertEquals(listOf("Garage", "Shed", "Box"), server.placesList.map { it.name })
+        val moved = server.placesList[2]
+        assertEquals(server.placesList[1].id, moved.parentID)
+        assertEquals("Rake" to moved.id, server.created.single().item.run { name to placeID })
+        assertEquals(listOf("Tools", "Garden"), server.tagsList.map { it.name })
+        assertEquals(2, server.created.single().item.tagIDs.size)
+        assertEquals(1, server.photos["i1"]?.size)
+        assertEquals(moved.id, store.draft(unfinished)?.placeID)
+        assertEquals(moved.id, store.currentPlace?.id)
+        assertEquals(moved.id, store.placeForLink(link)?.id) // the printed label still works
+    }
+
+    @Test fun neverReplacesAnUnreadableLibrary() = test {
+        val file = File(folder.root, "library/library.json").apply { parentFile!!.mkdirs(); writeText("broken") }
+        val store = makeStandalone()
+        store.createPlace("Garage", null)
+        wait("error") { store.syncError != null }
+        assertEquals("broken", file.readText())
+        assertEquals(1, store.state.pendingPlaces.size)
     }
 
     @Test fun captureOptionsAreRemembered() {

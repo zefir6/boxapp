@@ -3,11 +3,13 @@ import SwiftUI
 /// What is already on the server: containers, their contents, and search.
 struct BrowseView: View {
     @Environment(AppStore.self) private var store
+    @Binding var opened: Place?
     let startCapture: () -> Void
     @State private var search = ""
+    @State private var path = NavigationPath()
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             Group {
                 if search.trimmed.isEmpty { PlaceContents(placeID: nil, startCapture: startCapture) }
                 else { List { ItemRows(filter: ItemFilter(query: search.trimmed)) } }
@@ -15,6 +17,12 @@ struct BrowseView: View {
             .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search all items")
             .navigationDestination(for: Place.self) { PlaceContents(placeID: $0.id, startCapture: startCapture) }
             .navigationDestination(for: RemoteItem.self) { ItemDetailView(item: $0) }
+        }
+        .onChange(of: opened, initial: true) {
+            guard let place = opened else { return }
+            search = ""
+            path = NavigationPath([place])
+            opened = nil
         }
     }
 }
@@ -29,6 +37,7 @@ private struct PlaceContents: View {
     @State private var renaming: Place?
     @State private var moving: Place?
     @State private var newName = ""
+    @State private var problem: String?
 
     var body: some View {
         List {
@@ -46,12 +55,15 @@ private struct PlaceContents: View {
                         .contextMenu {
                             Button("Move", systemImage: "folder") { moving = place }
                             Button("Rename", systemImage: "pencil") { rename(place) }
+                            if store.editableBackend != nil {
+                                Button("Delete", systemImage: "trash", role: .destructive) { delete(place) }
+                            }
                         }
                 }
                 Button("New container", systemImage: "plus") { creating = NewPlace(name: "", parentID: placeID.map(store.resolve)) }
             }
             if let place = store.place(placeID), !place.isLocal {
-                Section("Items") { ItemRows(filter: ItemFilter(placeID: place.id)).id(refresh) }
+                Section("Items") { ItemRows(filter: ItemFilter(placeID: place.id)).id([refresh, store.uploadedCount]) }
             }
         }
         .navigationTitle(store.place(placeID)?.name ?? "Browse")
@@ -74,6 +86,9 @@ private struct PlaceContents: View {
             Button("Cancel", role: .cancel) {}
             Button("Save") { store.renamePlace(place.id, to: newName) }
         } message: { _ in Text("Printed QR labels keep working, but show the old name.") }
+        .alert("Could not delete", isPresented: Binding { problem != nil } set: { if !$0 { problem = nil } }) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(problem ?? "") }
         .sheet(item: $moving) { place in
             PlacePicker(selection: place.parentID, title: "Move “\(place.name)” into", excluding: place.id,
                         onTopLevel: { store.movePlace(place.id, to: nil) }) { store.movePlace(place.id, to: $0) }
@@ -87,6 +102,10 @@ private struct PlaceContents: View {
                 }
             } else { LabelSelectionView() }
         }
+    }
+
+    private func delete(_ place: Place) {
+        Task { do { try await store.deletePlace(place.id) } catch { problem = error.localizedDescription } }
     }
 
     private func rename(_ place: Place) {
@@ -148,8 +167,11 @@ private struct LoadedItemRows: View {
 struct ItemDetailView: View {
     @Environment(AppStore.self) private var store
     let item: RemoteItem
+    @Environment(\.dismiss) private var dismiss
     @State private var detail: RemoteItemDetail?
     @State private var error: String?
+    @State private var editing = false
+    @State private var confirmingDelete = false
 
     var body: some View {
         List {
@@ -172,11 +194,23 @@ struct ItemDetailView: View {
             if let url = store.settings.backend?.webURL(itemID: item.id) {
                 Link("Edit in \(store.settings.backendKind.title)", destination: url)
             }
+            if store.editableBackend != nil {
+                Button("Delete", role: .destructive) { confirmingDelete = true }
+                    .confirmationDialog("Delete “\(shown.name)” and its photos?", isPresented: $confirmingDelete, titleVisibility: .visible) {
+                        Button("Delete item", role: .destructive) { Task { await delete() } }
+                    }
+            }
         }
-        .navigationTitle(item.name).navigationBarTitleDisplayMode(.inline)
-        .task {
+        .navigationTitle(detail?.item.name ?? item.name).navigationBarTitleDisplayMode(.inline)
+        .toolbar { if store.editableBackend != nil, detail != nil { Button("Edit") { editing = true } } }
+        .sheet(isPresented: $editing) { if let detail { ItemEditor(detail: detail) } }
+        .task(id: store.uploadedCount) {
             do { detail = try await store.settings.backend?.itemDetail(id: item.id) }
             catch where error.isCancelled {} catch { self.error = error.localizedDescription }
         }
+    }
+
+    private func delete() async {
+        do { try await store.deleteItem(item.id); dismiss() } catch { self.error = error.localizedDescription }
     }
 }

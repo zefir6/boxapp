@@ -41,6 +41,8 @@ struct RemoteItemDetail: Sendable {
     var manufacturer: String
     var modelNumber: String
     var photoIDs: [String]
+    /// Only needed by backends whose items are edited in this app.
+    var placeID: String?
 }
 
 enum ItemOrder: String, CaseIterable, Identifiable, Sendable {

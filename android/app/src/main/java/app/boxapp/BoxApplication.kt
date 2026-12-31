@@ -13,10 +13,12 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import app.boxapp.ai.PrivatemodeEngine
+import app.boxapp.backend.LocalBackend
 import app.boxapp.core.PlainPrefs
 import app.boxapp.core.SecretPrefs
 import app.boxapp.store.AppSettings
 import app.boxapp.store.AppStore
+import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -31,7 +33,7 @@ class BoxApplication : Application() {
 
     /** Created on first use, on the main thread. */
     val store by lazy {
-        val settings = AppSettings(PlainPrefs(this), SecretPrefs(this), PrivatemodeEngine(this))
+        val settings = AppSettings(PlainPrefs(this), SecretPrefs(this), PrivatemodeEngine(this), LocalBackend(File(filesDir, "library")))
         if (BuildConfig.DEBUG) {
             runCatching { assets.open("dev.env").bufferedReader().readText() }.onSuccess { settings.adoptEnvironment(AppSettings.parseEnv(it)) }
         }

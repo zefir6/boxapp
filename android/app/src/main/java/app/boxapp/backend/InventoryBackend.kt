@@ -42,10 +42,16 @@ interface InventoryBackend {
     fun placeURL(placeID: String): String?
 }
 
-enum class BackendKind(val title: String) {
-    Homebox("Homebox");
+/** A backend whose items are changed and deleted in this app, because it has no web page for that. */
+interface EditableBackend : InventoryBackend {
+    suspend fun updateItem(id: String, item: NewItem)
+    suspend fun deleteItem(id: String)
+    /** Must refuse if anything is in it. */
+    suspend fun deletePlace(id: String)
+}
 
-    fun make(url: String, token: String): InventoryBackend = when (this) {
-        Homebox -> HomeboxBackend(url, token)
-    }
+enum class BackendKind(val title: String, val whereItemsAre: String) {
+    /** No server at all; everything stays on this phone. */
+    Local("BoxApp", "On this phone"),
+    Homebox("Homebox", "In Homebox"),
 }

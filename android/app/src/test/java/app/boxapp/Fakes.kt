@@ -3,6 +3,7 @@ package app.boxapp
 import app.boxapp.ai.PrivatemodeConnection
 import app.boxapp.ai.Suggestion
 import app.boxapp.backend.InventoryBackend
+import app.boxapp.backend.LocalBackend
 import app.boxapp.core.AppError
 import app.boxapp.core.HttpError
 import app.boxapp.core.ItemFilter
@@ -13,6 +14,7 @@ import app.boxapp.core.Place
 import app.boxapp.core.RemoteItemDetail
 import app.boxapp.core.Tag
 import app.boxapp.store.AppSettings
+import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.yield
 
@@ -94,6 +96,7 @@ object NoPrivatemode : PrivatemodeConnection {
     override suspend fun chatCompletion(apiKey: String, body: String): ByteArray = error("unused")
 }
 
-fun settings(prefs: MemoryPrefs = MemoryPrefs(), secrets: MemoryPrefs = MemoryPrefs()) = AppSettings(prefs, secrets, NoPrivatemode)
+fun settings(prefs: MemoryPrefs = MemoryPrefs(), secrets: MemoryPrefs = MemoryPrefs(), library: File = File("unused")) =
+    AppSettings(prefs, secrets, NoPrivatemode, LocalBackend(library))
 
 fun suggestion(name: String, tags: List<String> = emptyList(), newTag: String? = null) = Suggestion(name, "d", 2, tags, newTag, "Acme", "")

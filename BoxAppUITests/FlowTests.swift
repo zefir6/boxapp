@@ -176,6 +176,62 @@ final class FlowTests: XCTestCase {
         flip(app, "useAI", on: true)
     }
 
+    /// Without any server, as after installing.
+    @MainActor
+    func testStandalone() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment = ["BOXAPP_STANDALONE": "1"]
+        app.launch()
+        let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow"]
+        if allow.waitForExistence(timeout: 4) { allow.tap() }
+
+        app.tabBars.buttons["Settings"].tap()
+        XCTAssertTrue(element(app, "No server or account needed").waitForExistence(timeout: 5))
+        shot("s1-settings")
+        app.tabBars.buttons["Browse"].tap()
+        app.buttons["New container"].tap()
+        let box = "Shelf \(Int.random(in: 1000...9999))"
+        let name = app.textFields["newPlaceName"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.tap(); name.typeText(box)
+        let label = app.switches["makeLabel"]
+        if label.value as? String == "1" { label.switches.firstMatch.tap() }
+        app.buttons["Create"].tap()
+        let row = element(app, box)
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.tap()
+        app.buttons["Add items here"].tap()
+        app.buttons["shutter"].tap()
+        XCTAssertTrue(app.buttons["finishItem"].waitForExistence(timeout: 5))
+        app.buttons["finishItem"].tap()
+        let item = "Kettle \(Int.random(in: 1000...9999))"
+        type(app, item)
+        app.buttons["Save"].tap()
+        XCTAssertTrue(app.buttons["shutter"].waitForExistence(timeout: 5))
+
+        app.tabBars.buttons["Items"].tap()
+        XCTAssertTrue(element(app, item).waitForExistence(timeout: 10))
+        element(app, item).tap()
+        XCTAssertTrue(app.buttons["Edit"].waitForExistence(timeout: 5))
+        shot("s2-detail")
+        app.buttons["Edit"].tap()
+        let field = app.descendants(matching: .any)["draftName"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap(); field.typeText("9")
+        shot("s3-edit")
+        let edited = try XCTUnwrap(field.value as? String)
+        XCTAssertNotEqual(edited, item)
+        app.buttons["Save"].tap()
+        XCTAssertTrue(app.navigationBars[edited].waitForExistence(timeout: 5))
+        app.buttons["Delete"].tap()
+        XCTAssertTrue(app.buttons["Delete item"].firstMatch.waitForExistence(timeout: 5))
+        shot("s4-delete")
+        app.buttons["Delete item"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Items"].waitForExistence(timeout: 5))
+        XCTAssertFalse(element(app, edited).exists)
+    }
+
     @MainActor
     private func launch() throws -> XCUIApplication {
         let env = ProcessInfo.processInfo.environment

@@ -35,7 +35,7 @@ struct InboxView: View {
             .overlay {
                 if store.state.drafts.isEmpty {
                     ContentUnavailableView("All done", systemImage: "checkmark.circle",
-                                           description: Text("Things you photograph appear here until they are saved to \(store.settings.backendKind.title)."))
+                                           description: Text("Things you photograph appear here until they are saved."))
                 }
             }
             .refreshable { store.resume(); await store.sync() }

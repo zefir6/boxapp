@@ -14,6 +14,8 @@ final class AppStore {
         var renames: [String: String]?
         /// New parents by server id, not yet sent; empty for the top level.
         var moves: [String: String]?
+        /// Current ids of containers that were moved from this phone to a server, by their old id.
+        var links: [String: String]?
         var tags: [Tag] = []
         var drafts: [Draft] = []
         var captured: [String] = []
@@ -291,7 +293,7 @@ final class AppStore {
         do {
             let language = settings.aiLanguage.trimmed
             let context = RecognitionContext(existingTags: state.tags.map(\.name), multiple: draft.multiple,
-                                             language: language.isEmpty ? nil : language)
+                                             language: language.isEmpty ? RecognitionContext.phoneLanguage() : language)
             let suggestions = try await recognizer.recognize(jpegs: await photos.loadForAI(draft.photos), context: context)
             apply(suggestions, to: draft.id)
         } catch {
@@ -352,20 +354,97 @@ final class AppStore {
 
     // MARK: Sync
 
-    /// Forgets cached server data after switching servers. Drafts stay and need a new container.
-    func connectionChanged() {
+    /// Stores everything on this phone from now on. What is on the server stays there.
+    func useThisPhone() {
+        settings.setLocal()
+        connectionChanged()
+    }
+
+    /// Switches to a Homebox server. With `movingLibrary`, everything kept on this phone goes there through the inbox, so
+    /// it survives a lost connection like any other upload.
+    func useHomebox(url: String, token: String, movingLibrary: Bool) async throws {
+        var moved: LocalBackend.Contents?
+        if movingLibrary {
+            let contents = try await settings.library.contents()
+            try await settings.library.copyPhotos(of: contents, to: photos.directory)
+            moved = contents
+        }
+        while isSyncing { try await Task.sleep(for: .milliseconds(50)) }
+        settings.setConnection(url: url, token: token)
+        connectionChanged(adding: moved)
+        if let moved { try await settings.library.remove(moved) }
+    }
+
+    /// Forgets cached server data after switching servers. Drafts and containers that were not sent yet stay.
+    func connectionChanged(adding library: LocalBackend.Contents? = nil) {
+        func pendingID(_ id: String) -> String { Place.localPrefix + id }
+        let moved = Set((library?.places ?? []).map(\.id))
+        func moving(_ id: String?) -> String? { id.map { moved.contains($0) ? pendingID($0) : $0 } }
+
         var next = state
-        next.places = []; next.pendingPlaces = []; next.renames = nil; next.moves = nil; next.tags = []
-        next.currentPlaceID = nil; next.recentPlaceIDs = []; next.createdItemIDs = []; next.lastSync = nil
+        next.pendingPlaces += (library?.places ?? []).map { Place(id: pendingID($0.id), name: next.renames?[$0.id] ?? $0.name, parentID: $0.parentID) }
+        let kept = Set(next.pendingPlaces.map(\.id))
+        func keep(_ id: String?) -> String? { moving(id).flatMap { kept.contains($0) ? $0 : nil } }
+        for i in next.pendingPlaces.indices { next.pendingPlaces[i].parentID = keep(next.pendingPlaces[i].parentID) }
+        // Printed labels keep pointing at the ids the containers had on this phone.
+        next.links = Dictionary(uniqueKeysWithValues: moved.map { ($0, pendingID($0)) })
+        next.currentPlaceID = keep(next.currentPlaceID)
+        next.recentPlaceIDs = next.recentPlaceIDs.compactMap(keep)
+        next.places = []; next.renames = nil; next.moves = nil; next.createdItemIDs = []; next.lastSync = nil
         for i in next.drafts.indices {
-            next.drafts[i].placeID = nil
+            next.drafts[i].placeID = keep(next.drafts[i].placeID)
             next.drafts[i].remoteID = nil
             next.drafts[i].createAttemptedAt = nil
             if [.queued, .failed].contains(next.drafts[i].phase) { next.drafts[i].phase = .review }
         }
+        next.tags = []
+        for item in library?.items ?? [] {
+            var draft = Draft(photos: item.photos.filter { FileManager.default.fileExists(atPath: photos.url($0).path) },
+                              placeID: pendingID(item.placeID), phase: .queued)
+            draft.createdAt = item.createdAt
+            draft.name = item.name
+            draft.details = item.description
+            draft.quantity = item.quantity
+            draft.manufacturer = item.manufacturer
+            draft.modelNumber = item.modelNumber
+            draft.tags = library!.tags.filter { item.tagIDs.contains($0.id) }.map(\.name)
+            next.drafts.append(draft)
+        }
         state = next
         syncError = nil
         kick()
+    }
+
+    // MARK: Changing stored items
+
+    /// Nil when items are changed elsewhere, such as on Homebox's web page.
+    var editableBackend: (any EditableBackend)? { settings.backend as? any EditableBackend }
+
+    func updateItem(_ id: String, from draft: Draft) async throws {
+        guard let backend = editableBackend, let place = place(draft.placeID) else { throw AppError("Choose a container") }
+        try await backend.updateItem(id: id, NewItem(
+            name: draft.name.trimmed, description: draft.details.trimmed, quantity: draft.quantity, placeID: place.id,
+            tagIDs: try await tagIDs(for: draft.tags, backend), manufacturer: draft.manufacturer.trimmed, modelNumber: draft.modelNumber.trimmed))
+        uploadedCount += 1
+    }
+
+    func deleteItem(_ id: String) async throws {
+        try await editableBackend?.deleteItem(id: id)
+        uploadedCount += 1
+    }
+
+    /// Refused if anything is in it.
+    func deletePlace(_ id: String) async throws {
+        guard let place = place(id) else { return }
+        try await editableBackend?.deletePlace(id: place.id)
+        await sync()
+    }
+
+    /// The container a label made on this phone belongs to, also after it was moved to a server.
+    func place(link: URL) -> Place? {
+        guard link.scheme == "boxapp", link.host() == "container" else { return nil }
+        let id = link.lastPathComponent
+        return place(state.links?[id] ?? id)
     }
 
     /// Two-way sync: fetch places and tags, create new containers, upload saved drafts, move and rename containers.
@@ -440,6 +519,7 @@ final class AppStore {
                     next.moves = (next.moves ?? [:]).merging([created.id: latest.parentID ?? ""]) { $1 }
                 }
             }
+            next.links = next.links?.mapValues { $0 == pending.id ? created.id : $0 }
             next.moves = next.moves?.mapValues { $0 == pending.id ? created.id : $0 }
             next.pendingPlaces.removeAll { $0.id == pending.id }
             if existing == nil { next.places.append(created) }

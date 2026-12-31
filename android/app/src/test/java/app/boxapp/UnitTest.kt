@@ -74,7 +74,7 @@ class UnitTest {
         val env = mapOf("HOMEBOX_URL" to "https://a.example", "HOMEBOX_API" to "a", "OPENAI_API_KEY" to "o")
         settings.adoptEnvironment(env)
         assertEquals(AIProvider.OpenAI, settings.aiProvider)
-        settings.setConnection(settings.backendKind, "https://mine.example", "mine")
+        settings.setConnection("https://mine.example", "mine")
         settings.adoptEnvironment(env)
         assertEquals("https://mine.example", settings.serverURL)
         assertEquals("mine", settings.serverToken)

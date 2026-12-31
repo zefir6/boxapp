@@ -53,6 +53,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import app.boxapp.backend.BackendKind
 import app.boxapp.core.LabelFormat
 import app.boxapp.core.LabelPdf
 import app.boxapp.core.PlaceLabel
@@ -105,7 +106,7 @@ fun LabelsScreen(placeIDs: List<String>, onClose: () -> Unit) {
                     Text(store.syncError ?: "Not on the server yet.", color = warning)
                     Button({ scope.launch { store.sync() } }) { Text("Sync now") }
                 }
-                Text("A label needs the container to be on the server first. If you are offline, make it later under Browse.", style = MaterialTheme.typography.bodySmall)
+                if (store.settings.backendKind != BackendKind.Local) Text("A label needs the container to be on the server first. If you are offline, make it later under Browse.", style = MaterialTheme.typography.bodySmall)
             }
         }
     }

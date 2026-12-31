@@ -5,12 +5,13 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
 
-    <!-- No backup: photos are temporary and keys must stay on this phone.
+    <!-- Backup holds only the inventory kept on this phone, see the rules; keys must stay here.
          Cleartext: many home servers are plain http inside the home network; AI services always use https. -->
     <application
         android:name=".BoxApplication"
-        android:allowBackup="false"
-        android:dataExtractionRules="@xml/no_backup"
+        android:allowBackup="true"
+        android:dataExtractionRules="@xml/backup"
+        android:fullBackupContent="@xml/backup_before_android_12"
         android:icon="@mipmap/ic_launcher"
         android:label="BoxApp"
         android:supportsRtl="true"
@@ -20,11 +21,19 @@
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|uiMode|density|fontScale"
             android:exported="true"
+            android:launchMode="singleTask"
             android:screenOrientation="portrait"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- QR labels of containers kept on this phone. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="boxapp" android:host="container" />
             </intent-filter>
         </activity>
         <provider

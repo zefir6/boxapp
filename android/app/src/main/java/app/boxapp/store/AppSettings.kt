@@ -8,7 +8,9 @@ import app.boxapp.ai.AIProvider
 import app.boxapp.ai.ItemRecognizer
 import app.boxapp.ai.PrivatemodeConnection
 import app.boxapp.backend.BackendKind
+import app.boxapp.backend.HomeboxBackend
 import app.boxapp.backend.InventoryBackend
+import app.boxapp.backend.LocalBackend
 import app.boxapp.core.Prefs
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
@@ -16,8 +18,14 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 enum class Tab { Capture, Inbox, Items, Browse, Settings }
 
 /** Connection and AI settings. Keys live in `secrets`, the rest in `prefs`. */
-class AppSettings(private val prefs: Prefs, private val secrets: Prefs, private val privatemode: PrivatemodeConnection) {
-    var backendKind by mutableStateOf(BackendKind.entries.firstOrNull { it.name == prefs["backendKind"] } ?: BackendKind.Homebox); private set
+class AppSettings(
+    private val prefs: Prefs,
+    private val secrets: Prefs,
+    private val privatemode: PrivatemodeConnection,
+    /** The inventory kept on this phone, used when there is no server. */
+    val library: LocalBackend,
+) {
+    var backendKind by mutableStateOf(BackendKind.entries.firstOrNull { it.name == prefs["backendKind"] } ?: BackendKind.Local); private set
     var serverURL by mutableStateOf(prefs["serverURL"]); private set
     var serverToken by mutableStateOf(secrets["serverToken"]); private set
 
@@ -54,7 +62,7 @@ class AppSettings(private val prefs: Prefs, private val secrets: Prefs, private 
 
     private fun setKey(provider: AIProvider, key: String) { keys[provider] = key; secrets["aiKey.$provider"] = key.trim() }
 
-    /** Empty means "same language as the existing tags". */
+    /** Empty means the phone's language. */
     var aiLanguage: String
         get() = language
         set(value) { language = value; prefs["aiLanguage"] = value }
@@ -93,8 +101,9 @@ class AppSettings(private val prefs: Prefs, private val secrets: Prefs, private 
     val backend: InventoryBackend?
         get() {
             backendOverride?.let { return it }
+            if (backendKind == BackendKind.Local) return library
             val url = normalize(serverURL) ?: return null
-            return if (serverToken.isEmpty()) null else backendKind.make(url, serverToken)
+            return if (serverToken.isEmpty()) null else HomeboxBackend(url, serverToken)
         }
 
     val recognizer: ItemRecognizer?
@@ -102,11 +111,17 @@ class AppSettings(private val prefs: Prefs, private val secrets: Prefs, private 
 
     suspend fun checkAIKey() = provider.checkKey(aiKey.trim(), privatemode, aiBaseURL)
 
-    fun setConnection(kind: BackendKind, url: String, token: String) {
-        backendKind = kind
+    /** Works without a server from now on. The address and key stay, for switching back. */
+    fun setLocal() {
+        backendKind = BackendKind.Local
+        prefs["backendKind"] = backendKind.name
+    }
+
+    fun setConnection(url: String, token: String) {
+        backendKind = BackendKind.Homebox
         serverURL = normalize(url) ?: url.trim()
         serverToken = token.trim()
-        prefs["backendKind"] = kind.name
+        prefs["backendKind"] = backendKind.name
         prefs["serverURL"] = serverURL
         secrets["serverToken"] = serverToken
     }
@@ -116,7 +131,7 @@ class AppSettings(private val prefs: Prefs, private val secrets: Prefs, private 
         val url = env["HOMEBOX_URL"]
         val token = env["HOMEBOX_API"]
         if (url != null && token != null && (replacing || serverURL.isEmpty() && serverToken.isEmpty())) {
-            setConnection(BackendKind.Homebox, url, token)
+            setConnection(url, token)
         }
         for (provider in AIProvider.entries) {
             if (replacing || keys[provider].isNullOrEmpty()) setKey(provider, env[provider.environmentKey] ?: "")

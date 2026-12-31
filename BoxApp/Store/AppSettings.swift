@@ -10,6 +10,8 @@ final class AppSettings {
     private(set) var backendKind: BackendKind
     private(set) var serverURL: String
     private(set) var serverToken: String
+    /// The inventory kept on this phone, used when there is no server.
+    let library: LocalBackend
 
     var aiProvider: AIProvider { didSet { defaults.set(aiProvider.rawValue, forKey: "aiProvider") } }
     private var aiKeys: [AIProvider: String] = [:]
@@ -32,7 +34,7 @@ final class AppSettings {
         if usesKeychain { Keychain.set(key.trimmed, for: "aiKey." + provider.rawValue) }
     }
 
-    /// Empty means "same language as the existing tags".
+    /// Empty means the phone's language.
     var aiLanguage: String { didSet { defaults.set(aiLanguage, forKey: "aiLanguage") } }
     /// Upload as soon as the AI has answered, without a review step.
     var autoSave: Bool { didSet { defaults.set(autoSave, forKey: "autoSave") } }
@@ -49,10 +51,12 @@ final class AppSettings {
     var backendOverride: (any InventoryBackend)?
     var recognizerOverride: (any ItemRecognizer)?
 
-    init(defaults: UserDefaults = .standard, usesKeychain: Bool = true) {
+    init(defaults: UserDefaults = .standard, usesKeychain: Bool = true,
+         library: URL = .applicationSupportDirectory.appending(path: "BoxApp/library")) {
+        self.library = LocalBackend(directory: library)
         self.defaults = defaults
         self.usesKeychain = usesKeychain
-        backendKind = defaults.string(forKey: "backendKind").flatMap(BackendKind.init) ?? .homebox
+        backendKind = defaults.string(forKey: "backendKind").flatMap(BackendKind.init) ?? .local
         serverURL = defaults.string(forKey: "serverURL") ?? ""
         serverToken = usesKeychain ? Keychain.get("serverToken") : ""
         aiProvider = defaults.string(forKey: "aiProvider").flatMap(AIProvider.init) ?? .claude
@@ -77,8 +81,12 @@ final class AppSettings {
 
     var backend: (any InventoryBackend)? {
         if let backendOverride { return backendOverride }
-        guard !serverToken.isEmpty, let url = Self.normalize(serverURL) else { return nil }
-        return backendKind.make(url: url, token: serverToken)
+        switch backendKind {
+        case .local: return library
+        case .homebox:
+            guard !serverToken.isEmpty, let url = Self.normalize(serverURL) else { return nil }
+            return HomeboxBackend(baseURL: url, token: serverToken)
+        }
     }
 
     var recognizer: (any ItemRecognizer)? {
@@ -90,11 +98,17 @@ final class AppSettings {
 
     func checkAIKey() async throws { try await aiProvider.checkKey(aiKey.trimmed, baseURL: aiBaseURL) }
 
-    func setConnection(kind: BackendKind, url: String, token: String) {
-        backendKind = kind
+    /// Works without a server from now on. The address and key stay, for switching back.
+    func setLocal() {
+        backendKind = .local
+        defaults.set(BackendKind.local.rawValue, forKey: "backendKind")
+    }
+
+    func setConnection(url: String, token: String) {
+        backendKind = .homebox
         serverURL = Self.normalize(url)?.absoluteString ?? url.trimmed
         serverToken = token.trimmed
-        defaults.set(kind.rawValue, forKey: "backendKind")
+        defaults.set(BackendKind.homebox.rawValue, forKey: "backendKind")
         defaults.set(serverURL, forKey: "serverURL")
         if usesKeychain { Keychain.set(serverToken, for: "serverToken") }
     }
@@ -116,16 +130,21 @@ final class AppSettings {
     private func applyDeveloperEnvironment() {
         let process = ProcessInfo.processInfo.environment
         if let url = process["HOMEBOX_URL"], let token = process["HOMEBOX_API"] {
-            setConnection(kind: .homebox, url: url, token: token)
+            setConnection(url: url, token: token)
             adoptAIKeys(process, replacing: true)
             aiBaseURL = process["AI_BASE_URL"].flatMap(URL.init)
+            return
+        }
+        if process["BOXAPP_STANDALONE"] != nil {
+            setLocal()
+            adoptAIKeys(process, replacing: true)
             return
         }
         guard let file = Bundle.main.url(forResource: "dev", withExtension: "env"),
               let text = try? String(contentsOf: file, encoding: .utf8) else { return }
         let env = Self.parseEnv(text)
         if serverURL.isEmpty, serverToken.isEmpty, let url = env["HOMEBOX_URL"], let token = env["HOMEBOX_API"] {
-            setConnection(kind: .homebox, url: url, token: token)
+            setConnection(url: url, token: token)
         }
         adoptAIKeys(env, replacing: false)
     }

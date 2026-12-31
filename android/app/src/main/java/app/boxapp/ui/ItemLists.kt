@@ -20,10 +20,12 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddAPhoto
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -46,6 +48,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,6 +65,7 @@ import app.boxapp.core.RemoteItemDetail
 import app.boxapp.core.isCancelled
 import app.boxapp.core.text
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** Server items matching a filter, loaded page by page. */
 @Stable
@@ -167,9 +171,18 @@ private fun Choice(title: String, selected: Boolean, onClick: () -> Unit) =
 class BrowsePage(val placeID: String?, val item: RemoteItem? = null) {
     val list = LazyListState()
     var pager by mutableStateOf(ItemPager(ItemFilter(placeID = placeID)))
+    /** The store's count of changes this list was loaded at. */
+    var uploads = -1
 }
 
-class BrowseState { val pages = mutableStateListOf(BrowsePage(null)) }
+class BrowseState {
+    val pages = mutableStateListOf(BrowsePage(null))
+
+    fun open(placeID: String) {
+        pages.clear()
+        pages += listOf(BrowsePage(null), BrowsePage(placeID))
+    }
+}
 
 /** What is already on the server, container by container. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -186,6 +199,15 @@ fun BrowseScreen(state: BrowseState, startCapture: () -> Unit) {
     var showLabels by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<Place?>(null) }
     var moving by remember { mutableStateOf<Place?>(null) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val delete: ((Place) -> Unit)? = if (store.editableBackend == null) null else { target ->
+        scope.launch { try { store.deletePlace(target.id) } catch (error: Exception) { if (error.isCancelled) throw error else problem = error.text } }
+    }
+    LaunchedEffect(store.uploadedCount) { // its items may have changed
+        if (page.uploads != store.uploadedCount) page.pager = ItemPager(ItemFilter(placeID = place?.id))
+        page.uploads = store.uploadedCount
+    }
     Scaffold(topBar = {
         TopAppBar(
             { Text(place?.name ?: "Browse", maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -208,7 +230,7 @@ fun BrowseScreen(state: BrowseState, startCapture: () -> Unit) {
                 }
                 if (page.placeID != null) item { SectionTitle("Containers") }
                 items(store.children(page.placeID), key = { it.id }) {
-                    ContainerRow(it, { state.pages += BrowsePage(it.id) }, { moving = it }, { renaming = it })
+                    ContainerRow(it, { state.pages += BrowsePage(it.id) }, { moving = it }, { renaming = it }, delete)
                 }
                 item { ListRow({ Text("New container") }, Modifier.clickable { creating = true }, leadingContent = { Icon(Icons.Rounded.Add, null) }) }
                 if (place != null && !place.isLocal) {
@@ -218,6 +240,7 @@ fun BrowseScreen(state: BrowseState, startCapture: () -> Unit) {
             }
         }
     }
+    problem?.let { text -> AlertDialog({ problem = null }, { TextButton({ problem = null }) { Text("OK") } }, title = { Text("Could not delete") }, text = { Text(text) }) }
     if (creating) NewPlaceScreen("", place?.id, { creating = false })
     renaming?.let { target -> RenameDialog(target.name, { renaming = null }) { store.renamePlace(target.id, it) } }
     moving?.let { target ->
@@ -232,7 +255,7 @@ fun BrowseScreen(state: BrowseState, startCapture: () -> Unit) {
 /** Opens on tap; a long press offers to move or rename. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ContainerRow(place: Place, open: () -> Unit, move: () -> Unit, rename: () -> Unit) = Box {
+private fun ContainerRow(place: Place, open: () -> Unit, move: () -> Unit, rename: () -> Unit, delete: ((Place) -> Unit)?) = Box {
     var menu by remember { mutableStateOf(false) }
     ListRow(
         { Text(place.name) }, Modifier.combinedClickable(onLongClickLabel = "Move or rename", onLongClick = { menu = true }, onClick = open),
@@ -241,24 +264,35 @@ private fun ContainerRow(place: Place, open: () -> Unit, move: () -> Unit, renam
     DropdownMenu(menu, { menu = false }) {
         DropdownMenuItem({ Text("Move") }, { menu = false; move() }, leadingIcon = { Icon(Icons.AutoMirrored.Rounded.DriveFileMove, null) })
         DropdownMenuItem({ Text("Rename") }, { menu = false; rename() }, leadingIcon = { Icon(Icons.Rounded.Edit, null) })
+        if (delete != null) DropdownMenuItem({ Text("Delete") }, { menu = false; delete(place) }, leadingIcon = { Icon(Icons.Rounded.Delete, null) })
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ItemDetailScreen(item: RemoteItem, onBack: () -> Unit) {
-    val settings = LocalStore.current.settings
+    val store = LocalStore.current
+    val settings = store.settings
     val backend = settings.backend
+    val scope = rememberCoroutineScope()
+    var editing by remember { mutableStateOf(false) }
+    var confirmingDelete by remember { mutableStateOf(false) }
     var detail by remember(item) { mutableStateOf<RemoteItemDetail?>(null) }
     var error by remember(item) { mutableStateOf<String?>(null) }
     BackHandler(onBack = onBack)
-    LaunchedEffect(item) {
+    LaunchedEffect(item, store.uploadedCount) {
         try { detail = backend?.itemDetail(item.id) } catch (failure: Exception) { if (failure.isCancelled) throw failure else error = failure.text }
     }
     Scaffold(topBar = {
         TopAppBar(
-            { Text(item.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            { Text((detail?.item ?: item).name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
             navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") } },
+            actions = {
+                if (store.editableBackend != null && detail != null) {
+                    IconButton({ editing = true }) { Icon(Icons.Rounded.Edit, "Edit") }
+                    IconButton({ confirmingDelete = true }) { Icon(Icons.Rounded.Delete, "Delete") }
+                }
+            },
         )
     }) { padding ->
         val shown = detail?.item ?: item
@@ -284,4 +318,15 @@ private fun ItemDetailScreen(item: RemoteItem, onBack: () -> Unit) {
             }
         }
     }
+    if (editing) detail?.let { ItemEditor(it) { editing = false } }
+    if (confirmingDelete) AlertDialog(
+        { confirmingDelete = false }, title = { Text("Delete “${(detail?.item ?: item).name}” and its photos?") },
+        dismissButton = { TextButton({ confirmingDelete = false }) { Text("Cancel") } },
+        confirmButton = {
+            TextButton({
+                confirmingDelete = false
+                scope.launch { try { store.deleteItem(item.id); onBack() } catch (failure: Exception) { if (failure.isCancelled) throw failure else error = failure.text } }
+            }) { Text("Delete item") }
+        },
+    )
 }

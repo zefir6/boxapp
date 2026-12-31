@@ -18,8 +18,6 @@ object RecognitionPrompt {
         } else {
             "All photos show the same single item, possibly from different angles or with its label. Return exactly one entry, for the main subject. Ignore the background."
         }
-        val language = context.language?.let { "Write name, description and newTag in $it." }
-            ?: "Write name, description and newTag in the language the existing tags are written in."
         return """
             These photos are for a home inventory. The entries are used to search for things later.
             $scope
@@ -31,7 +29,7 @@ object RecognitionPrompt {
             - newTag: a short general category, only if no existing tag fits; otherwise null.
             - manufacturer, modelNumber: only if legible or unmistakable in the photo; otherwise an empty string.
 
-            $language
+            Write name, description and newTag in ${context.language}, even if the existing tags are in another language.
 
             Existing tags:
         """.trimIndent() + "\n" + context.existingTags.joinToString("\n").ifEmpty { "(none)" }

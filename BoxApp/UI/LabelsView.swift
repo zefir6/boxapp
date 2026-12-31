@@ -39,7 +39,7 @@ struct LabelsView: View {
                         Button("Sync now") { Task { await store.sync() } }
                     }
                 } footer: {
-                    Text("A label needs the container to be on the server first. If you are offline, make it later under Browse.")
+                    if store.settings.backendKind != .local { Text("A label needs the container to be on the server first. If you are offline, make it later under Browse.") }
                 }
             }
         }

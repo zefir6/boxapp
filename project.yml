@@ -30,6 +30,8 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
+        # Opens a container from the QR label made on this phone.
+        CFBundleURLTypes: [{CFBundleURLName: app.boxapp.container, CFBundleURLSchemes: [boxapp]}]
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         ITSAppUsesNonExemptEncryption: false
         UIRequiresFullScreen: true

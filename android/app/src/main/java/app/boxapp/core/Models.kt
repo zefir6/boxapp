@@ -37,7 +37,14 @@ data class RemoteItem(
     val title get() = if (quantity > 1) "$quantity × $name" else name
 }
 
-data class RemoteItemDetail(val item: RemoteItem, val manufacturer: String, val modelNumber: String, val photoIDs: List<String>)
+data class RemoteItemDetail(
+    val item: RemoteItem,
+    val manufacturer: String,
+    val modelNumber: String,
+    val photoIDs: List<String>,
+    /** Only needed by backends whose items are edited in this app. */
+    val placeID: String? = null,
+)
 
 enum class ItemOrder(val title: String) { Newest("Newest first"), Name("Name") }
 

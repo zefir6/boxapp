@@ -10,6 +10,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -23,6 +24,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -39,6 +41,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import app.boxapp.ai.AIProvider
+import app.boxapp.ai.phoneLanguage
+import app.boxapp.backend.BackendKind
+import app.boxapp.backend.HomeboxBackend
 import app.boxapp.core.isCancelled
 import app.boxapp.core.text
 import app.boxapp.store.AppSettings
@@ -60,7 +65,7 @@ fun SettingsScreen() {
     val store = LocalStore.current
     Scaffold(topBar = { TopAppBar({ Text(if (store.settings.isConnected) "Settings" else "Welcome") }) }) { padding ->
         Column(Modifier.padding(padding).imePadding().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-            ServerSection()
+            StorageSection()
             AISection()
             if (store.settings.isConnected) {
                 SectionTitle("Start")
@@ -68,49 +73,76 @@ fun SettingsScreen() {
                 SwitchRow("One photo per item", store.settings.onePhotoPerItem, "Every photo goes straight to the Inbox and you never tap Done.") {
                     store.settings.onePhotoPerItem = it
                 }
-                SyncSection()
+                if (store.settings.backendKind != BackendKind.Local) SyncSection()
             }
         }
     }
 }
 
 @Composable
-private fun ServerSection() {
+private fun StorageSection() {
     val store = LocalStore.current
     val settings = store.settings
     val scope = rememberCoroutineScope()
+    var kind by remember { mutableStateOf(settings.backendKind) }
     var url by remember { mutableStateOf(settings.serverURL) }
     var token by remember { mutableStateOf(settings.serverToken) }
     var checking by remember { mutableStateOf(false) }
+    var offeringMove by remember { mutableStateOf(false) }
     var outcome by remember { mutableStateOf<Outcome?>(null) }
-    val kind = settings.backendKind
     val address = AppSettings.normalize(url)
 
-    fun connect() = scope.launch {
-        if (address == null) return@launch
+    fun work(block: suspend () -> Unit) = scope.launch {
         checking = true
-        try {
-            outcome = Outcome("Connected to " + kind.make(address, token.trim()).verify(), false)
+        try { block() } catch (error: Exception) { if (error.isCancelled) throw error else outcome = Outcome(error.text, true) } finally { checking = false }
+    }
+    suspend fun switchToHomebox(moving: Boolean) {
+        store.useHomebox(url, token, moving)
+        outcome = Outcome(if (moving) "Moving to Homebox. See the Inbox." else "Connected to Homebox", false)
+    }
+    fun connect() = work {
+        if (address == null) return@work
+        outcome = Outcome("Connected to " + HomeboxBackend(address, token.trim()).verify(), false)
+        if (settings.backendKind == BackendKind.Local) {
+            if (settings.library.contents().isEmpty) switchToHomebox(false) else { outcome = null; offeringMove = true }
+        } else {
             val sameServer = AppSettings.normalize(settings.serverURL) == address
-            settings.setConnection(kind, url, token)
+            settings.setConnection(url, token)
             if (sameServer) store.sync() else store.connectionChanged()
-        } catch (error: Exception) { if (error.isCancelled) throw error else outcome = Outcome(error.text, true) } finally { checking = false }
+        }
     }
 
-    SectionTitle(kind.title)
-    OutlinedTextField(
-        url, { url = it }, wide, label = { Text("Server address") }, singleLine = true,
-        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri),
-    )
-    KeyField("API key", token) { token = it }
-    if (address?.startsWith("http://") == true) {
-        Text("This address uses http, so the API key is sent unencrypted. Use it only on a network you trust.", wide, style = MaterialTheme.typography.bodySmall)
-    }
-    Button({ connect() }, wide, enabled = !checking && token.isNotBlank() && address != null) {
-        Text(if (checking) "Checking…" else if (settings.isConnected) "Check and save" else "Connect")
+    SectionTitle("Storage")
+    Dropdown("Items are kept", BackendKind.entries, kind, { it.whereItemsAre }) { kind = it; outcome = null }
+    if (kind == BackendKind.Local) {
+        if (settings.backendKind == BackendKind.Local) {
+            Note("No server or account needed. Everything is stored only on this phone. You can move it to Homebox later.")
+        } else {
+            Note("Your items stay in Homebox, and you start with what is on this phone.")
+            Button({ store.useThisPhone() }, wide) { Text("Use this phone") }
+        }
+    } else {
+        OutlinedTextField(
+            url, { url = it }, wide, label = { Text("Server address") }, singleLine = true,
+            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri),
+        )
+        KeyField("API key", token) { token = it }
+        if (address?.startsWith("http://") == true) Note("This address uses http, so the API key is sent unencrypted. Use it only on a network you trust.")
+        Button({ connect() }, wide, enabled = !checking && token.isNotBlank() && address != null) {
+            Text(if (checking) "Checking…" else if (settings.backendKind == BackendKind.Homebox) "Check and save" else "Connect")
+        }
     }
     outcome?.Show()
+    if (offeringMove) AlertDialog(
+        { offeringMove = false }, title = { Text("Move what is on this phone to Homebox?") },
+        text = { Text("Containers, items and photos go through your Inbox and leave this phone once Homebox has them.") },
+        confirmButton = { TextButton({ offeringMove = false; work { switchToHomebox(true) } }) { Text("Move to Homebox") } },
+        dismissButton = { TextButton({ offeringMove = false; work { switchToHomebox(false) } }) { Text("Leave it on this phone") } },
+    )
 }
+
+@Composable
+private fun Note(text: String) = Text(text, wide, style = MaterialTheme.typography.bodySmall)
 
 @Composable
 private fun AISection() {
@@ -138,7 +170,7 @@ private fun AISection() {
     Button(::check, wide, enabled = !checking && settings.aiKey.isNotBlank()) { Text(if (checking) "Checking…" else "Check key") }
     outcome?.Show()
     OutlinedTextField(
-        settings.aiLanguage, { settings.aiLanguage = it }, wide, label = { Text("Language (empty: same as categories)") }, singleLine = true,
+        settings.aiLanguage, { settings.aiLanguage = it }, wide, label = { Text("Language (empty: ${phoneLanguage()})") }, singleLine = true,
     )
     SwitchRow("Recognise automatically", settings.autoRecognize) { settings.autoRecognize = it }
     SwitchRow("Save without review", settings.autoSave) { settings.autoSave = it }

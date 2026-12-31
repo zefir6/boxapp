@@ -27,6 +27,8 @@ enum AppTab: String {
 struct RootView: View {
     @Environment(AppStore.self) private var store
     @State private var tab = AppTab.start
+    /// Container to show in Browse, after its label was scanned.
+    @State private var opened: Place?
 
     var body: some View {
         if store.settings.isConnected {
@@ -38,11 +40,16 @@ struct RootView: View {
                     .badge(store.state.drafts.count)
                 SwiftUI.Tab("Items", systemImage: "list.bullet", value: AppTab.items) { ItemsView() }
                 SwiftUI.Tab("Browse", systemImage: "shippingbox.fill", value: AppTab.browse) {
-                    BrowseView { tab = .capture }
+                    BrowseView(opened: $opened) { tab = .capture }
                 }
                 SwiftUI.Tab("Settings", systemImage: "gearshape.fill", value: AppTab.settings) {
                     NavigationStack { SettingsView() }
                 }
+            }
+            .onOpenURL { link in
+                guard let place = store.place(link: link) else { return }
+                opened = place
+                tab = .browse
             }
         } else {
             NavigationStack { SettingsView() }

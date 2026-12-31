@@ -9,12 +9,12 @@ import kotlinx.coroutines.withContext
 
 /** JPEG files belonging to drafts that are not uploaded yet. `shrink` is replaced in tests that run without Android. */
 class PhotoStore(
-    private val directory: File,
+    val directory: File,
     private val shrink: (data: ByteArray, maxPixels: Int, quality: Int) -> ByteArray? = ImageTools::jpeg,
 ) {
     init { directory.mkdirs() }
 
-    private fun file(name: String) = File(directory, name)
+    fun file(name: String) = File(directory, name)
 
     /** Normalizes and stores a photo; returns its file name. */
     suspend fun add(data: ByteArray): String = withContext(Dispatchers.IO) {

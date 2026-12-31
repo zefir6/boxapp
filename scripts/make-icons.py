@@ -20,7 +20,7 @@ fills = [("body", "M612,552 L754,609 L888,552 L888,744 L754,806 L612,744 Z"),
          ("inside", "M750,508 L888,552 L754,609 L612,552 Z"),
          ("flap", "M612,552 L754,609 L712,670 L573,605 Z"),
          ("flap", "M888,552 L923,605 L801,666 L754,609 Z")]
-light = dict(body="#F2B866", inside="#A8682A", flap="#FFD894", line="#14264F", background="#3F7BF0")
+light = dict(body="#FFFFFF", inside="#E0A400", flap="#FFF6D6", line="#2B2200", background="#FFC91F")
 dark = dict(light, background=None)
 grey = dict(body="#B4B4B4", inside="#5A5A5A", flap="#E6E6E6", line="#141414", background=None)
 CX, CY, STROKE = 748, 657, 5  # centre of the box; the lines are made a little bolder for small sizes

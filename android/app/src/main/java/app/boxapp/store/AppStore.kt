@@ -7,7 +7,10 @@ import androidx.compose.runtime.setValue
 import app.boxapp.ai.ItemRecognizer
 import app.boxapp.ai.RecognitionContext
 import app.boxapp.ai.Suggestion
+import app.boxapp.ai.phoneLanguage
+import app.boxapp.backend.EditableBackend
 import app.boxapp.backend.InventoryBackend
+import app.boxapp.backend.LocalBackend
 import app.boxapp.core.AppError
 import app.boxapp.core.Draft
 import app.boxapp.core.Draft.Phase
@@ -29,6 +32,7 @@ import kotlin.math.max
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 
@@ -50,6 +54,8 @@ class AppStore(
         val renames: Map<String, String> = emptyMap(),
         /** New parents by server id, not yet sent; empty for the top level. */
         val moves: Map<String, String> = emptyMap(),
+        /** Current ids of containers that were moved from this phone to a server, by their old id. */
+        val links: Map<String, String> = emptyMap(),
         val tags: List<Tag> = emptyList(),
         val drafts: List<Draft> = emptyList(),
         val captured: List<String> = emptyList(),
@@ -289,7 +295,7 @@ class AppStore(
 
     private suspend fun recognize(draft: Draft, recognizer: ItemRecognizer) {
         try {
-            val context = RecognitionContext(state.tags.map { it.name }, draft.multiple, settings.aiLanguage.trim().ifEmpty { null })
+            val context = RecognitionContext(state.tags.map { it.name }, draft.multiple, settings.aiLanguage.trim().ifEmpty { phoneLanguage() })
             apply(recognizer.recognize(photos.loadForAI(draft.photos), context), draft.id)
         } catch (error: Exception) {
             recognizing -= draft.id
@@ -336,16 +342,82 @@ class AppStore(
 
     // Sync
 
-    /** Forgets cached server data after switching servers. Drafts stay and need a new container. */
-    fun connectionChanged() {
-        state = State(captured = state.captured, drafts = state.drafts.map {
+    /** Stores everything on this phone from now on. What is on the server stays there. */
+    fun useThisPhone() {
+        settings.setLocal()
+        connectionChanged()
+    }
+
+    /**
+     * Switches to a Homebox server. With `movingLibrary`, everything kept on this phone goes there through the inbox, so it
+     * survives a lost connection like any other upload.
+     */
+    suspend fun useHomebox(url: String, token: String, movingLibrary: Boolean) {
+        val moved = if (movingLibrary) settings.library.contents().also { settings.library.copyPhotos(it, photos.directory) } else null
+        while (isSyncing) delay(50)
+        settings.setConnection(url, token)
+        connectionChanged(moved)
+        if (moved != null) settings.library.remove(moved)
+    }
+
+    /** Forgets cached server data after switching servers. Drafts and containers that were not sent yet stay. */
+    fun connectionChanged(adding: LocalBackend.Contents? = null) {
+        val library = adding ?: LocalBackend.Contents()
+        // Printed labels keep pointing at the ids the containers had on this phone.
+        val links = library.places.associate { it.id to Place.LOCAL_PREFIX + it.id }
+        val pending = state.pendingPlaces + library.places.map { it.copy(id = links.getValue(it.id), name = state.renames[it.id] ?: it.name) }
+        val kept = pending.map { it.id }.toSet()
+        fun keep(id: String?) = (links[id] ?: id)?.takeIf { it in kept }
+        val drafts = state.drafts.map {
             it.copy(
-                placeID = null, remoteID = null, createAttemptedAt = null,
+                placeID = keep(it.placeID), remoteID = null, createAttemptedAt = null,
                 phase = if (it.phase == Phase.Queued || it.phase == Phase.Failed) Phase.Review else it.phase,
             )
-        })
+        }
+        val moved = library.items.map { item ->
+            Draft(
+                photos = item.photos.filter { photos.file(it).exists() }, placeID = links[item.placeID], name = item.name, details = item.description,
+                quantity = item.quantity, manufacturer = item.manufacturer, modelNumber = item.modelNumber, tags = library.tagNames(item), phase = Phase.Queued,
+            )
+        }
+        state = State(
+            pendingPlaces = pending.map { it.copy(parentID = keep(it.parentID)) }, links = links, captured = state.captured, drafts = drafts + moved,
+            currentPlaceID = keep(state.currentPlaceID), recentPlaceIDs = state.recentPlaceIDs.mapNotNull(::keep),
+        )
         syncError = null
         resume()
+    }
+
+    // Changing stored items
+
+    /** Null when items are changed elsewhere, such as on Homebox's web page. */
+    val editableBackend get() = settings.backend as? EditableBackend
+
+    suspend fun updateItem(id: String, draft: Draft) {
+        val backend = editableBackend
+        val place = place(draft.placeID)
+        if (backend == null || place == null) throw AppError("Choose a container")
+        backend.updateItem(id, NewItem(
+            draft.name.trim(), draft.details.trim(), draft.quantity, place.id, tagIDs(draft.tags, backend), draft.manufacturer.trim(), draft.modelNumber.trim(),
+        ))
+        uploadedCount++
+    }
+
+    suspend fun deleteItem(id: String) {
+        editableBackend?.deleteItem(id)
+        uploadedCount++
+    }
+
+    /** Refused if anything is in it. */
+    suspend fun deletePlace(id: String) {
+        editableBackend?.deletePlace(place(id)?.id ?: return)
+        sync()
+    }
+
+    /** The container a label made on this phone belongs to, also after it was moved to a server. */
+    fun placeForLink(link: String): Place? {
+        val id = link.substringAfter("boxapp://container/", "").ifEmpty { return null }
+        return place(state.links[id] ?: id)
     }
 
     /** Runs a sync, or joins the line if one is running. Leaving the screen that asked for it does not interrupt it. */
@@ -421,6 +493,7 @@ class AppStore(
                 renames = if (latest.name != pending.name) state.renames + (created.id to latest.name) else state.renames,
                 moves = state.moves.mapValues { if (it.value == pending.id) created.id else it.value } +
                     if (latest.parentID != pending.parentID) mapOf(created.id to (latest.parentID ?: "")) else emptyMap(),
+                links = state.links.mapValues { if (it.value == pending.id) created.id else it.value },
                 places = if (existing == null) state.places + created else state.places,
                 pendingPlaces = state.pendingPlaces.filter { it.id != pending.id }.map { it.copy(parentID = fix(it.parentID)) },
                 drafts = state.drafts.map { it.copy(placeID = fix(it.placeID)) },

@@ -3,8 +3,13 @@ import Foundation
 struct RecognitionContext: Sendable {
     var existingTags: [String]
     var multiple: Bool
-    /// nil means "match the language of the existing tags".
-    var language: String?
+    /// English name of the language to answer in.
+    var language = phoneLanguage()
+
+    /// The first language in the phone's settings. `Locale.current` would give the app's own language instead.
+    static func phoneLanguage(_ preferred: [String] = Locale.preferredLanguages) -> String {
+        preferred.first.flatMap { Locale(identifier: "en").localizedString(forIdentifier: $0) } ?? "English"
+    }
 }
 
 struct Suggestion: Codable, Sendable, Equatable {

@@ -33,19 +33,30 @@ protocol InventoryBackend: Sendable {
     func webURL(placeID: String) -> URL?
 }
 
+/// A backend whose items are changed and deleted in this app, because it has no web page for that.
+protocol EditableBackend: InventoryBackend {
+    func updateItem(id: String, _ item: NewItem) async throws
+    func deleteItem(id: String) async throws
+    /// Must refuse if anything is in it.
+    func deletePlace(id: String) async throws
+}
+
 enum BackendKind: String, CaseIterable, Identifiable, Codable, Sendable {
+    /// No server at all; everything stays on this phone.
+    case local
     case homebox
 
     var id: String { rawValue }
     var title: String {
         switch self {
+        case .local: "BoxApp"
         case .homebox: "Homebox"
         }
     }
-
-    func make(url: URL, token: String) -> any InventoryBackend {
+    var whereItemsAre: String {
         switch self {
-        case .homebox: HomeboxBackend(baseURL: url, token: token)
+        case .local: "On this phone"
+        case .homebox: "In Homebox"
         }
     }
 }

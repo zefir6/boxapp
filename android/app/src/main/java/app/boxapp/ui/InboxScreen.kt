@@ -91,7 +91,7 @@ fun InboxScreen() {
                 if (store.state.drafts.isEmpty()) item {
                     Message(
                         Icons.Rounded.CheckCircle, "All done",
-                        "Things you photograph appear here until they are saved to ${store.settings.backendKind.title}.", Modifier.padding(top = 96.dp),
+                        "Things you photograph appear here until they are saved.", Modifier.padding(top = 96.dp),
                     )
                 }
             }
