@@ -100,6 +100,9 @@ struct Draft: Codable, Identifiable, Equatable, Sendable {
     var remoteID: String?
     var createAttemptedAt: Date?
 
+    var isBlank: Bool {
+        photos.isEmpty && tags.isEmpty && quantity == 1 && [name, details, manufacturer, modelNumber].allSatisfy(\.trimmed.isEmpty)
+    }
     var canSave: Bool { !name.trimmed.isEmpty && placeID != nil }
 }
 

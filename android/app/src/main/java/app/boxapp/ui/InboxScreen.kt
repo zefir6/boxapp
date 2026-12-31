@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudUpload
@@ -20,9 +21,11 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
@@ -62,7 +65,9 @@ fun InboxScreen() {
     val store = LocalStore.current
     var editing by remember { mutableStateOf<String?>(null) }
     Scaffold(
-        topBar = { TopAppBar({ Text("Inbox") }) },
+        topBar = { TopAppBar({ Text("Inbox") }, actions = {
+            IconButton({ editing = store.addBlankDraft() }) { Icon(Icons.Rounded.Add, "Add without photo") }
+        }) },
         bottomBar = {
             val ready = store.readyDrafts
             if (ready.isNotEmpty()) Button({ store.save(ready.map { it.id }) }, Modifier.fillMaxWidth().padding(16.dp).testTag("saveAll")) {
@@ -73,6 +78,13 @@ fun InboxScreen() {
         Refreshable(Modifier.padding(padding)) {
             LazyColumn(Modifier.fillMaxSize()) {
                 store.syncError?.let { item { Text(it, Modifier.padding(16.dp), color = warning) } }
+                val unnamed = store.unrecognizedDrafts
+                if (unnamed.isNotEmpty()) item {
+                    TextButton({ store.recognize(unnamed.map { it.id }) }, Modifier.padding(horizontal = 8.dp).testTag("recognizeAll")) {
+                        Icon(Icons.Rounded.AutoAwesome, null, Modifier.padding(end = 8.dp).size(20.dp))
+                        Text("Recognise all (${unnamed.size})")
+                    }
+                }
                 items(store.state.drafts.reversed(), key = { it.id }) { draft ->
                     DraftRow(draft, Modifier.animateItem().clickable(enabled = draft.id != store.uploadingID) { editing = draft.id })
                 }
@@ -85,7 +97,7 @@ fun InboxScreen() {
             }
         }
     }
-    editing?.let { id -> DraftEditor(id) { editing = null } }
+    editing?.let { id -> DraftEditor(id) { editing = null; store.discardBlankDrafts() } }
 }
 
 @Composable

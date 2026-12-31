@@ -201,9 +201,10 @@ class AppStore(
 
     // Capturing
 
-    suspend fun addCaptured(data: ByteArray) {
+    /** Keeps a photo for the current item, or makes it an item right away if the user chose one photo per item. */
+    suspend fun addCaptured(data: ByteArray, multiple: Boolean = false) {
         val name = photos.add(data)
-        state = state.copy(captured = state.captured + name)
+        if (settings.onePhotoPerItem) addDraft(listOf(name), multiple) else state = state.copy(captured = state.captured + name)
     }
 
     fun removeCaptured(name: String) {
@@ -211,15 +212,24 @@ class AppStore(
         photos.delete(name)
     }
 
-    /** Turns the captured photos into a draft and hands it to the AI. The camera is free again right away. */
-    fun finishCapture(multiple: Boolean) {
-        if (state.captured.isEmpty()) return
+    /** Turns the captured photos into a draft. The camera is free again right away. */
+    fun finishCapture(multiple: Boolean): String? = if (state.captured.isEmpty()) null else addDraft(state.captured, multiple)
+
+    /** An item without a photo, for the user to fill in. */
+    fun addBlankDraft() = addDraft(emptyList(), false)
+
+    /** Drops blank items the user opened but did not fill in. */
+    fun discardBlankDrafts() = state.drafts.filter { it.phase == Phase.Review && it.isBlank }.forEach { delete(it.id) }
+
+    /** Puts a new item into the inbox and hands it to the AI, unless the user wants to start that themselves. */
+    private fun addDraft(photos: List<String>, multiple: Boolean): String {
         val draft = Draft(
-            photos = state.captured, placeID = state.currentPlaceID, multiple = multiple,
-            phase = if (settings.recognizer == null) Phase.Review else Phase.Recognizing,
+            photos = photos, placeID = state.currentPlaceID, multiple = multiple,
+            phase = if (photos.isEmpty() || settings.recognizer == null || !settings.autoRecognize) Phase.Review else Phase.Recognizing,
         )
-        state = state.copy(captured = emptyList(), drafts = state.drafts + draft)
+        state = state.copy(captured = state.captured - photos.toSet(), drafts = state.drafts + draft)
         recognizeWaiting()
+        return draft.id
     }
 
     // Drafts
@@ -256,8 +266,12 @@ class AppStore(
 
     // AI
 
-    fun retryRecognition(id: String) {
-        update(id) { it.copy(phase = Phase.Recognizing, message = null) }
+    /** Items the AI could still name: never sent, or it failed. */
+    val unrecognizedDrafts get() =
+        if (settings.recognizer == null) emptyList() else state.drafts.filter { it.phase == Phase.Review && it.name.isBlank() && it.photos.isNotEmpty() }
+
+    fun recognize(ids: List<String>) {
+        for (id in ids) update(id) { it.copy(phase = Phase.Recognizing, message = null) }
         recognizeWaiting()
     }
 
@@ -265,7 +279,7 @@ class AppStore(
     private fun recognizeWaiting() {
         val recognizer = settings.recognizer
         for (draft in state.drafts.filter { it.phase == Phase.Recognizing && it.id !in recognizing }) {
-            if (recognizer == null) update(draft.id) { it.copy(phase = Phase.Review) }
+            if (recognizer == null) update(draft.id) { it.copy(phase = Phase.Review, message = null) }
             else if (recognizing.size < 3) {
                 recognizing += draft.id
                 scope.launch { recognize(draft, recognizer) }

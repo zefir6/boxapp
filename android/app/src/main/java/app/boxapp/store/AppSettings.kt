@@ -26,6 +26,9 @@ class AppSettings(private val prefs: Prefs, private val secrets: Prefs, private 
     private val models = mutableStateMapOf<AIProvider, String>()
     private var language by mutableStateOf(prefs["aiLanguage"])
     private var saveUnseen by mutableStateOf(prefs["autoSave"] == "true")
+    private var aiWanted by mutableStateOf(prefs["useAI"] != "false")
+    private var recognizeUnasked by mutableStateOf(prefs["autoRecognize"] != "false")
+    private var singlePhotos by mutableStateOf(prefs["onePhotoPerItem"] == "true")
     private var firstTab by mutableStateOf(Tab.entries.firstOrNull { it.name == prefs["startTab"] } ?: Tab.Capture)
     private var aiBaseURL: String? = null
 
@@ -61,6 +64,21 @@ class AppSettings(private val prefs: Prefs, private val secrets: Prefs, private 
         get() = saveUnseen
         set(value) { saveUnseen = value; prefs["autoSave"] = value.toString() }
 
+    /** Off: nothing is ever sent to an AI and the user types everything. */
+    var useAI: Boolean
+        get() = aiWanted
+        set(value) { aiWanted = value; prefs["useAI"] = value.toString() }
+
+    /** Start the AI by itself when something reaches the inbox; otherwise it waits to be asked. */
+    var autoRecognize: Boolean
+        get() = recognizeUnasked
+        set(value) { recognizeUnasked = value; prefs["autoRecognize"] = value.toString() }
+
+    /** Every photo goes to the inbox as an item of its own right away, without tapping Done. */
+    var onePhotoPerItem: Boolean
+        get() = singlePhotos
+        set(value) { singlePhotos = value; prefs["onePhotoPerItem"] = value.toString() }
+
     /** The screen shown when the app is opened. */
     var startTab: Tab
         get() = firstTab
@@ -80,7 +98,7 @@ class AppSettings(private val prefs: Prefs, private val secrets: Prefs, private 
         }
 
     val recognizer: ItemRecognizer?
-        get() = recognizerOverride ?: aiKey.trim().ifEmpty { null }?.let { provider.make(it, aiModel, privatemode, aiBaseURL) }
+        get() = if (!useAI) null else recognizerOverride ?: aiKey.trim().ifEmpty { null }?.let { provider.make(it, aiModel, privatemode, aiBaseURL) }
 
     suspend fun checkAIKey() = provider.checkKey(aiKey.trim(), privatemode, aiBaseURL)
 

@@ -12,18 +12,19 @@ xcodegen generate --quiet
 xcodebuild build-for-testing -quiet -project BoxApp.xcodeproj -scheme BoxApp \
   -destination "generic/platform=iOS Simulator" -derivedDataPath build ONLY_ACTIVE_ARCH=YES ARCHS=arm64
 
-# The suites are independent, so they run at the same time on two simulators.
+# Independent suites on two simulators at the same time; the short ones share one.
 export TEST_RUNNER_TEST_HOMEBOX_URL="$URL" TEST_RUNNER_TEST_HOMEBOX_API="$KEY" TEST_RUNNER_TEST_AI_URL="$AI_URL"
 export TEST_RUNNER_TEST_PRIVATEMODE_KEY="${PRIVATEMODE_API_KEY:-}" # optional: also tests real attestation
 suite() {
-  rm -rf "build/$1.xcresult"
+  local name="${1##*/}"
+  rm -rf "build/$name.xcresult"
   xcodebuild test-without-building -project BoxApp.xcodeproj -scheme BoxApp -derivedDataPath build \
-    -destination "platform=iOS Simulator,name=$2" -only-testing "$1" -resultBundlePath "build/$1.xcresult" >"build/$1.log" 2>&1
+    -destination "platform=iOS Simulator,name=$2" -only-testing "$1" -resultBundlePath "build/$name.xcresult" >"build/$name.log" 2>&1
 }
-suite BoxAppTests "$UNIT_DEVICE" & UNIT=$!
-suite BoxAppUITests "$UI_DEVICE" & UI=$!
+{ RESULT=0; suite BoxAppTests "$UNIT_DEVICE" || RESULT=1; suite BoxAppUITests/FlowTests/testOptions "$UNIT_DEVICE" || RESULT=1; exit $RESULT; } & UNIT=$!
+suite BoxAppUITests/FlowTests/testCaptureReviewSave "$UI_DEVICE" & UI=$!
 STATUS=0
 wait $UNIT || STATUS=1
 wait $UI || STATUS=1
-grep -hE "error:|✘|Test run with|Test Case .*(passed|failed|skipped)" build/BoxAppTests.log build/BoxAppUITests.log || true
+grep -hE "error:|✘|Test run with|Test Case .*(passed|failed|skipped)" build/BoxAppTests.log build/testCaptureReviewSave.log build/testOptions.log || true
 exit $STATUS

@@ -44,7 +44,12 @@ Release builds never include it; enter the details under Settings.
    it container by container. Tap *Inside* to move a container with its contents, or the pencil to rename it; on the
    list, press and hold one for the same. Both work offline too.
 
-*Settings › Open the app with* picks the first screen.
+*Settings › Open the app with* picks the first screen. *One photo per item* sends every photo straight to the Inbox, without
+*Done*. The AI starts as soon as something is in the Inbox; switch off *Recognise automatically* to start it yourself with
+*Recognise all*, which also picks up photos taken before an AI key was entered.
+
+**Without AI**: enter no key, or switch off *Settings › Use AI*. *Done* then opens the item for you to fill in. The + in the
+Inbox adds an item without a photo.
 
 **QR labels**: switch on *Make a QR label* when creating a container, or tap the QR button in Browse for one or many
 containers. Print them on A4 or a label printer, or share the PDF. The code is the container's Homebox address, so the

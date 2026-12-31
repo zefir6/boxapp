@@ -34,6 +34,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -54,18 +56,22 @@ fun DraftEditor(id: String, onClose: () -> Unit) {
     // Editing takes an item back out of the upload queue so half-typed changes are not sent.
     LaunchedEffect(id) { if (draft?.phase == Phase.Queued && editable) change { it.copy(phase = Phase.Review) } }
 
+    val naming = remember { FocusRequester() }
+
     FullScreen("Item", onClose, actions = {
         TextButton({ store.save(listOf(id)); onClose() }, enabled = editable && draft.canSave) { Text("Save") }
     }) { padding ->
         if (draft == null) return@FullScreen Message(Icons.Rounded.CheckCircle, "Saved", "", Modifier.padding(padding))
         Column(Modifier.verticalScroll(rememberScrollState()).padding(padding).padding(vertical = 8.dp), Arrangement.spacedBy(8.dp)) {
-            LazyRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) { items(draft.photos) { LocalPhoto(it, 150.dp) } }
+            if (draft.photos.isNotEmpty()) LazyRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) { items(draft.photos) { LocalPhoto(it, 150.dp) } }
             if (draft.phase == Phase.Recognizing) Text("Recognising… you can already type.", Modifier.padding(horizontal = 16.dp))
             draft.message?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = warning) }
-            if (store.settings.recognizer != null && draft.phase == Phase.Review && draft.name.isBlank()) {
-                TextButton({ store.retryRecognition(id) }, Modifier.padding(horizontal = 8.dp)) { Text("Ask AI again") }
+            if (store.unrecognizedDrafts.any { it.id == id }) {
+                TextButton({ store.recognize(listOf(id)) }, Modifier.padding(horizontal = 8.dp)) { Text("Recognise") }
             }
-            Field("Name", draft.name, editable, Modifier.testTag("draftName")) { text -> change { it.copy(name = text) } }
+            Field("Name", draft.name, editable, Modifier.focusRequester(naming).testTag("draftName")) { text -> change { it.copy(name = text) } }
+            // Without help from the AI the name is what has to be typed.
+            LaunchedEffect(id) { if (draft.name.isEmpty() && (draft.photos.isEmpty() || store.settings.recognizer == null)) naming.requestFocus() }
             Field("Description", draft.details, editable) { text -> change { it.copy(details = text) } }
             Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Quantity: ${draft.quantity}", Modifier.weight(1f))

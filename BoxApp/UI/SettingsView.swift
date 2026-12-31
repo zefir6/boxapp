@@ -33,18 +33,22 @@ struct SettingsView: View {
                 }
             }
             Section {
-                Picker("Service", selection: $settings.aiProvider) { ForEach(AIProvider.allCases) { Text($0.title).tag($0) } }
-                SecureField("\(settings.aiProvider.title) API key", text: $settings.aiKey)
-                Picker("Model", selection: $settings.aiModel) { ForEach(settings.aiProvider.models) { Text($0.title).tag($0.id) } }
-                Button { Task { await checkAI() } } label: {
-                    HStack { Text("Check key"); if checkingAI { Spacer(); ProgressView() } }
+                Toggle("Use AI", isOn: $settings.useAI).accessibilityIdentifier("useAI")
+                if settings.useAI {
+                    Picker("Service", selection: $settings.aiProvider) { ForEach(AIProvider.allCases) { Text($0.title).tag($0) } }
+                    SecureField("\(settings.aiProvider.title) API key", text: $settings.aiKey)
+                    Picker("Model", selection: $settings.aiModel) { ForEach(settings.aiProvider.models) { Text($0.title).tag($0.id) } }
+                    Button { Task { await checkAI() } } label: {
+                        HStack { Text("Check key"); if checkingAI { Spacer(); ProgressView() } }
+                    }
+                    .disabled(checkingAI || settings.aiKey.trimmed.isEmpty)
+                    if let aiResult { Text(aiResult).font(.footnote).foregroundStyle(aiFailed ? Color.red : Color.green) }
+                    TextField("Language (empty: same as categories)", text: $settings.aiLanguage)
+                    Toggle("Recognise automatically", isOn: $settings.autoRecognize).accessibilityIdentifier("autoRecognize")
+                    Toggle("Save without review", isOn: $settings.autoSave)
                 }
-                .disabled(checkingAI || settings.aiKey.trimmed.isEmpty)
-                if let aiResult { Text(aiResult).font(.footnote).foregroundStyle(aiFailed ? Color.red : Color.green) }
-                TextField("Language (empty: same as categories)", text: $settings.aiLanguage)
-                Toggle("Save without review", isOn: $settings.autoSave)
             } header: { Text("AI recognition") } footer: {
-                Text(settings.aiProvider.privacyNote + " Without a key nothing is sent and you fill in the details yourself.")
+                Text(aiNote)
             }
             if settings.isConnected {
                 Section {
@@ -52,6 +56,9 @@ struct SettingsView: View {
                         ForEach([AppTab.capture, .inbox, .items, .browse], id: \.self) { Text($0.rawValue.capitalized).tag($0) }
                     }
                     .accessibilityIdentifier("startTab")
+                    Toggle("One photo per item", isOn: $settings.onePhotoPerItem).accessibilityIdentifier("onePhotoPerItem")
+                } footer: {
+                    Text("With one photo per item, every photo goes straight to the Inbox and you never tap Done.")
                 }
                 Section("Sync") {
                     LabeledContent("Last sync") {
@@ -67,8 +74,17 @@ struct SettingsView: View {
         }
         .navigationTitle(settings.isConnected ? "Settings" : "Welcome")
         .onChange(of: settings.aiProvider) { aiResult = nil }
+        .onChange(of: settings.useAI) { store.resume() } // releases items waiting for the AI
         .onChange(of: settings.aiKey) { aiResult = nil }
         .onAppear { kind = settings.backendKind; url = settings.serverURL; token = settings.serverToken }
+    }
+
+    private var aiNote: String {
+        let settings = store.settings
+        guard settings.useAI else { return "No photo is sent to an AI. You fill in the details yourself, right after each item." }
+        return settings.aiProvider.privacyNote
+            + (settings.autoRecognize ? " This starts as soon as an item is in the Inbox." : " This starts only when you tap Recognise in the Inbox.")
+            + " Without a key nothing is sent and you fill in the details yourself."
     }
 
     private func checkAI() async {

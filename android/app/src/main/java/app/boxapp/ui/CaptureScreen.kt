@@ -106,7 +106,10 @@ fun CaptureScreen(openInbox: () -> Unit) {
     var pickingPlace by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var multiple by rememberFlag("captureMultiple")
+    var editing by remember { mutableStateOf<String?>(null) }
+    var severalItems by rememberFlag("captureMultiple")
+    val hasAI = store.settings.recognizer != null
+    val multiple = severalItems && hasAI // only the AI can split a photo into several items
 
     fun work(block: suspend () -> Unit) {
         scope.launch {
@@ -120,7 +123,7 @@ fun CaptureScreen(openInbox: () -> Unit) {
         if (uris.isNotEmpty()) work {
             for (uri in uris) {
                 val data = withContext(Dispatchers.IO) { runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull() }
-                store.addCaptured(data ?: throw AppError("Could not load a photo"))
+                store.addCaptured(data ?: throw AppError("Could not load a photo"), multiple)
             }
         }
     }
@@ -161,10 +164,10 @@ fun CaptureScreen(openInbox: () -> Unit) {
                             }
                         }
                     }
-                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    if (hasAI) SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                         listOf("One item", "Several items").forEachIndexed { index, title ->
                             SegmentedButton(
-                                selected = multiple == (index == 1), onClick = { multiple = index == 1 },
+                                selected = multiple == (index == 1), onClick = { severalItems = index == 1 },
                                 shape = SegmentedButtonDefaults.itemShape(index, 2),
                                 colors = SegmentedButtonDefaults.colors(inactiveContainerColor = veil),
                             ) { Text(title) }
@@ -179,7 +182,7 @@ fun CaptureScreen(openInbox: () -> Unit) {
                                 .clip(CircleShape).background(Color.White)
                                 .clickable(enabled = !busy, role = Role.Button) {
                                     work {
-                                        store.addCaptured(camera.takePhoto(File(context.cacheDir, "capture.jpg")))
+                                        store.addCaptured(camera.takePhoto(File(context.cacheDir, "capture.jpg")), multiple)
                                         haptics.performHapticFeedback(HapticFeedbackType.Confirm)
                                     }
                                 }
@@ -189,7 +192,8 @@ fun CaptureScreen(openInbox: () -> Unit) {
                             Text("${store.state.drafts.size}", style = MaterialTheme.typography.titleMedium)
                             Text("Inbox", style = MaterialTheme.typography.labelMedium)
                         } else SideButton(Color(0xFF2E7D32), enabled = !busy, modifier = Modifier.testTag("finishItem"), onClick = {
-                            store.finishCapture(multiple)
+                            val id = store.finishCapture(multiple)
+                            if (!hasAI) editing = id // nobody else will fill it in
                             haptics.performHapticFeedback(HapticFeedbackType.Confirm)
                         }) {
                             Icon(Icons.Rounded.Check, null)
@@ -200,6 +204,7 @@ fun CaptureScreen(openInbox: () -> Unit) {
             }
         }
     }
+    editing?.let { id -> DraftEditor(id) { editing = null } }
     if (pickingPlace) PlacePicker(store.state.currentPlaceID, { pickingPlace = false }) { store.selectPlace(it) }
 }
 

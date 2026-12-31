@@ -5,13 +5,17 @@ struct InboxView: View {
     @Environment(AppStore.self) private var store
     @State private var editing: EditedDraft?
 
-    private struct EditedDraft: Identifiable { let id: UUID }
-
     var body: some View {
         NavigationStack {
             List {
                 if let error = store.syncError {
                     Label(error, systemImage: "exclamationmark.icloud").font(.footnote).foregroundStyle(.orange)
+                }
+                if !store.unrecognizedDrafts.isEmpty {
+                    Button("Recognise all (\(store.unrecognizedDrafts.count))", systemImage: "sparkles") {
+                        store.recognize(store.unrecognizedDrafts.map(\.id))
+                    }
+                    .accessibilityIdentifier("recognizeAll")
                 }
                 ForEach(store.state.drafts.reversed()) { draft in
                     Button { editing = EditedDraft(id: draft.id) } label: { DraftRow(draft: draft) }
@@ -36,6 +40,9 @@ struct InboxView: View {
             }
             .refreshable { store.resume(); await store.sync() }
             .navigationTitle("Inbox")
+            .toolbar {
+                Button("Add without photo", systemImage: "plus") { editing = EditedDraft(id: store.addBlankDraft()) }
+            }
             .safeAreaInset(edge: .bottom) {
                 if !store.readyDrafts.isEmpty {
                     Button { store.save(store.readyDrafts.map(\.id)) } label: {
@@ -45,7 +52,7 @@ struct InboxView: View {
                     .accessibilityIdentifier("saveAll")
                 }
             }
-            .sheet(item: $editing) { DraftEditor(id: $0.id) }
+            .sheet(item: $editing, onDismiss: store.discardBlankDrafts) { DraftEditor(id: $0.id) }
         }
     }
 }

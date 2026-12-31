@@ -1,5 +1,8 @@
 import SwiftUI
 
+/// For presenting the editor as a sheet.
+struct EditedDraft: Identifiable { let id: UUID }
+
 struct DraftEditor: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
@@ -7,6 +10,7 @@ struct DraftEditor: View {
 
     @State private var pickingPlace = false
     @State private var newTag = ""
+    @FocusState private var naming: Bool
 
     var body: some View {
         NavigationStack {
@@ -22,20 +26,22 @@ struct DraftEditor: View {
     private func form(_ draft: Draft) -> some View {
         Form {
             Section {
-                ScrollView(.horizontal) {
-                    HStack { ForEach(draft.photos, id: \.self) { LocalPhoto(name: $0, size: 150) } }
+                if !draft.photos.isEmpty {
+                    ScrollView(.horizontal) {
+                        HStack { ForEach(draft.photos, id: \.self) { LocalPhoto(name: $0, size: 150) } }
+                    }
+                    .scrollIndicators(.hidden)
                 }
-                .scrollIndicators(.hidden)
                 if draft.phase == .recognizing {
                     Label("Recognising… you can already type.", systemImage: "sparkles").font(.footnote).foregroundStyle(.secondary)
                 }
                 if let message = draft.message { Text(message).font(.footnote).foregroundStyle(.orange) }
-                if store.settings.recognizer != nil, draft.phase == .review, draft.name.trimmed.isEmpty {
-                    Button("Ask AI again", systemImage: "sparkles") { store.retryRecognition(id) }
+                if store.unrecognizedDrafts.contains(where: { $0.id == id }) {
+                    Button("Recognise", systemImage: "sparkles") { store.recognize([id]) }
                 }
             }
             Section {
-                TextField("Name", text: binding(\.name, ""), axis: .vertical).font(.headline).accessibilityIdentifier("draftName")
+                TextField("Name", text: binding(\.name, ""), axis: .vertical).font(.headline).focused($naming).accessibilityIdentifier("draftName")
                 TextField("Description", text: binding(\.details, ""), axis: .vertical).lineLimit(2...8)
                 Stepper("Quantity: \(draft.quantity)", value: binding(\.quantity, 1), in: 1...9999)
                 Button { pickingPlace = true } label: {
@@ -73,6 +79,8 @@ struct DraftEditor: View {
             PlacePicker(selection: draft.placeID) { place in store.update(id) { $0.placeID = place } }
         }
         .onAppear {
+            // Without help from the AI the name is what has to be typed.
+            if draft.name.isEmpty, draft.photos.isEmpty || store.settings.recognizer == nil { naming = true }
             // Editing takes an item back out of the upload queue so half-typed changes are not sent.
             if draft.phase == .queued, store.uploadingID != id { store.update(id) { $0.phase = .review } }
         }

@@ -7,6 +7,7 @@ import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.isOff
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -15,6 +16,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.longClick
@@ -178,6 +180,65 @@ class FlowTest {
         assertEquals("Test hammer" to 1, item.item.name to item.photoIDs.size)
     }
 
+    /** The capture and AI options, including no AI at all. */
+    @Test fun options() {
+        tab("Capture")
+        compose.onNodeWithTag("placeButton").performClick()
+        waitFor("Garage")
+        compose.onAllNodesWithText("Garage").onFirst().performClick()
+        compose.waitUntilDoesNotExist(isDialog(), 5_000)
+        tab("Settings")
+        // One photo per item, recognised only when asked.
+        compose.onNodeWithTag("One photo per item").performScrollTo().performClick()
+        compose.onNodeWithTag("Recognise automatically").performScrollTo().performClick()
+        shot("12-options")
+        tab("Capture")
+        compose.waitUntil(30_000) {
+            if (app.store.state.drafts.isEmpty()) compose.onNodeWithTag("shutter").performClick()
+            Thread.sleep(1500)
+            app.store.state.drafts.isNotEmpty()
+        }
+        tab("Inbox")
+        waitFor("Needs a name")
+        shot("13-manual")
+        compose.onNodeWithTag("recognizeAll").performClick()
+        waitFor("2 × Test hammer", 30)
+        compose.onNodeWithTag("recognizeAll").assertDoesNotExist()
+        instrumentation.runOnMainSync {
+            app.store.settings.autoRecognize = true
+            app.store.settings.onePhotoPerItem = false
+            app.store.state.drafts.forEach { app.store.delete(it.id) }
+        }
+
+        // No AI at all: the editor opens by itself, and an item needs no photo.
+        tab("Settings")
+        compose.onNodeWithTag("Use AI").performScrollTo().performClick()
+        compose.onNodeWithTag("Recognise automatically").assertDoesNotExist()
+        shot("14-no-ai")
+        tab("Capture")
+        compose.onNodeWithText("Several items").assertDoesNotExist()
+        compose.waitUntil(30_000) {
+            if (app.store.state.captured.isEmpty()) compose.onNodeWithTag("shutter").performClick()
+            Thread.sleep(1500)
+            app.store.state.captured.isNotEmpty()
+        }
+        compose.onNodeWithTag("finishItem").performClick()
+        type("Typed lamp")
+        shot("15-typed")
+        compose.onNodeWithText("Save").performClick()
+        compose.waitUntilDoesNotExist(isDialog(), 5_000)
+        tab("Inbox")
+        compose.onNodeWithContentDescription("Add without photo").performClick()
+        type("Typed rope")
+        shot("16-no-photo")
+        compose.onNodeWithText("Save").performClick()
+        waitFor("All done")
+        tab("Items")
+        waitFor("Typed rope")
+        waitFor("Typed lamp")
+        instrumentation.runOnMainSync { app.store.settings.useAI = true }
+    }
+
     /** Leaving the app hands unfinished work to Android, which completes it without a screen. */
     @Test fun uploadsAfterLeaving() {
         val jpeg = ByteArrayOutputStream().also {
@@ -202,6 +263,12 @@ class FlowTest {
         while (app.store.uploadedCount == done && System.currentTimeMillis() < deadline) Thread.sleep(200)
         val found = runBlocking { app.store.settings.backend!!.items(ItemFilter(query = name), 1).items }
         assertEquals(listOf(name), found.map { it.name })
+    }
+
+    /** The name field already has the cursor. */
+    private fun type(name: String) {
+        compose.waitUntilExactlyOneExists(hasTestTag("draftName") and isFocused(), 5_000)
+        compose.onNodeWithTag("draftName").performTextInput(name)
     }
 
     private fun filter(category: String) {

@@ -85,6 +85,7 @@ data class Draft(
     }
 
     val canSave get() = name.isNotBlank() && placeID != null
+    val isBlank get() = photos.isEmpty() && tags.isEmpty() && quantity == 1 && listOf(name, details, manufacturer, modelNumber).all { it.isBlank() }
 }
 
 /** Limits the length without cutting a character in half. */

@@ -405,4 +405,83 @@ struct StoreTests {
         store.resume()
         try await wait("retry") { store.state.drafts.first?.name == "Later" }
     }
+
+    @Test func waitsToBeAskedWhenRecognitionIsManual() async throws {
+        let store = makeStore(.success([suggestion("Drill")]))
+        store.settings.autoRecognize = false
+        for _ in 0..<2 {
+            try await store.addCaptured(testPhoto())
+            store.finishCapture(multiple: false)
+        }
+        store.resume() // coming back to the app must not start it either
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(store.state.drafts.map(\.phase) == [.review, .review])
+        #expect(store.unrecognizedDrafts.count == 2)
+        store.recognize(store.unrecognizedDrafts.map(\.id))
+        for _ in 0..<300 where store.state.drafts.contains(where: { $0.name.isEmpty }) { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(store.state.drafts.map(\.name) == ["Drill", "Drill"])
+        #expect(store.unrecognizedDrafts.isEmpty)
+    }
+
+    @Test func photosTakenWithoutAKeyCanBeRecognisedLater() async throws {
+        let store = makeStore()
+        try await store.addCaptured(testPhoto())
+        store.finishCapture(multiple: false)
+        #expect(store.unrecognizedDrafts.isEmpty) // nothing to ask yet
+        store.settings.recognizerOverride = FakeRecognizer(result: .success([suggestion("Drill")]))
+        #expect(store.unrecognizedDrafts.count == 1)
+    }
+
+    @Test func onePhotoPerItemSkipsDone() async throws {
+        let store = makeStore(.success([suggestion("Drill")]))
+        try await store.addCaptured(testPhoto()) // still waiting for Done when the option is switched on
+        store.settings.onePhotoPerItem = true
+        try await store.addCaptured(testPhoto())
+        try await store.addCaptured(testPhoto(), multiple: true)
+        #expect(store.state.captured.count == 1)
+        #expect(store.state.drafts.map(\.photos.count) == [1, 1])
+        #expect(store.state.drafts.map(\.multiple) == [false, true])
+        for _ in 0..<300 where store.state.drafts.contains(where: { $0.name.isEmpty }) { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(store.state.drafts.map(\.name) == ["Drill", "Drill"])
+    }
+
+    @Test func worksWithoutAI() async throws {
+        let store = makeStore(.failure(URLError(.notConnectedToInternet)))
+        await store.sync(); store.selectPlace("p1")
+        try await store.addCaptured(testPhoto())
+        store.finishCapture(multiple: false)
+        for _ in 0..<300 where store.state.drafts[0].message == nil { try await Task.sleep(for: .milliseconds(10)) }
+        store.settings.useAI = false
+        store.resume()
+        #expect(store.state.drafts[0].phase == .review) // no longer waits for the AI
+        #expect(store.state.drafts[0].message == nil)
+        #expect(store.unrecognizedDrafts.isEmpty)
+
+        let empty = store.addBlankDraft()
+        store.discardBlankDrafts()
+        #expect(store.draft(empty) == nil)
+        #expect(store.state.drafts.count == 1) // the photo stays
+
+        let blank = store.addBlankDraft()
+        store.update(blank) { $0.name = "Rope" }
+        store.discardBlankDrafts()
+        store.update(store.state.drafts[0].id) { $0.name = "Lamp" }
+        store.save(store.state.drafts.map(\.id))
+        for _ in 0..<300 where !store.state.drafts.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        let created = await server.created
+        #expect(created.map(\.item.name) == ["Lamp", "Rope"])
+        #expect(created.map(\.item.placeID) == ["p1", "p1"])
+        #expect(await server.photos["i2"] == nil)
+    }
+
+    @Test func captureOptionsAreRemembered() {
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        let first = AppSettings(defaults: defaults, usesKeychain: false)
+        #expect(first.useAI && first.autoRecognize && !first.onePhotoPerItem)
+        first.useAI = false
+        first.autoRecognize = false
+        first.onePhotoPerItem = true
+        let second = AppSettings(defaults: defaults, usesKeychain: false)
+        #expect(!second.useAI && !second.autoRecognize && second.onePhotoPerItem)
+    }
 }

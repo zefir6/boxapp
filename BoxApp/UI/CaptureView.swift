@@ -14,7 +14,12 @@ struct CaptureView: View {
     @State private var busy = false
     @State private var error: String?
     @State private var addedCount = 0
-    @AppStorage("captureMultiple") private var multiple = false
+    @State private var editing: EditedDraft?
+    @AppStorage("captureMultiple") private var severalItems = false
+
+    /// Only the AI can split a photo into several items.
+    private var hasAI: Bool { store.settings.recognizer != nil }
+    private var multiple: Bool { severalItems && hasAI }
 
     var body: some View {
         ZStack {
@@ -35,6 +40,7 @@ struct CaptureView: View {
         .sheet(isPresented: $pickingPlace) {
             PlacePicker(selection: store.state.currentPlaceID) { store.selectPlace($0) }
         }
+        .sheet(item: $editing) { DraftEditor(id: $0.id) }
         .task(id: isActive && phase == .active) {
             if isActive && phase == .active { await camera.start() } else { camera.stop() }
         }
@@ -110,12 +116,14 @@ struct CaptureView: View {
 
     private var controls: some View {
         VStack(spacing: 16) {
-            Picker("Photo contents", selection: $multiple) {
-                Text("One item").tag(false)
-                Text("Several items").tag(true)
+            if hasAI {
+                Picker("Photo contents", selection: $severalItems) {
+                    Text("One item").tag(false)
+                    Text("Several items").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .padding(4).background(.ultraThinMaterial, in: .rect(cornerRadius: 12))
             }
-            .pickerStyle(.segmented)
-            .padding(4).background(.ultraThinMaterial, in: .rect(cornerRadius: 12))
 
             HStack {
                 PhotosPicker(selection: $picked, maxSelectionCount: 10, matching: .images) {
@@ -149,8 +157,9 @@ struct CaptureView: View {
             }
         } else {
             Button {
-                store.finishCapture(multiple: multiple)
+                let id = store.finishCapture(multiple: multiple)
                 addedCount += 1
+                if !hasAI { editing = id.map(EditedDraft.init) } // nobody else will fill it in
             } label: {
                 VStack(spacing: 2) {
                     Image(systemName: "checkmark").font(.headline)
@@ -169,11 +178,16 @@ struct CaptureView: View {
         error = nil
         do {
             #if targetEnvironment(simulator)
-            try await store.addCaptured(SamplePhoto.make())
+            try await add(SamplePhoto.make())
             #else
-            try await store.addCaptured(await camera.capture())
+            try await add(await camera.capture())
             #endif
         } catch { self.error = error.localizedDescription }
+    }
+
+    private func add(_ photo: Data) async throws {
+        try await store.addCaptured(photo, multiple: multiple)
+        if store.settings.onePhotoPerItem { addedCount += 1 }
     }
 
     private func importPhotos(_ items: [PhotosPickerItem]) async {
@@ -183,7 +197,7 @@ struct CaptureView: View {
         for item in items {
             do {
                 guard let data = try await item.loadTransferable(type: Data.self) else { throw AppError("Could not load a photo") }
-                try await store.addCaptured(data)
+                try await add(data)
             } catch { self.error = error.localizedDescription }
         }
     }

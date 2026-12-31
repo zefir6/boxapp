@@ -4,18 +4,7 @@ import XCTest
 final class FlowTests: XCTestCase {
     @MainActor
     func testCaptureReviewSave() throws {
-        let env = ProcessInfo.processInfo.environment
-        guard let url = env["TEST_HOMEBOX_URL"], let key = env["TEST_HOMEBOX_API"], let ai = env["TEST_AI_URL"] else {
-            throw XCTSkip("Run through scripts/test.sh")
-        }
-        continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launchEnvironment = ["HOMEBOX_URL": url, "HOMEBOX_API": key, "ANTHROPIC_API_KEY": "test", "AI_BASE_URL": ai]
-        app.launch()
-
-        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let allow = springboard.buttons["Allow"]
-        if allow.waitForExistence(timeout: 4) { allow.tap() }
+        let app = try launch()
 
         // Open the list first, so that it has to notice the new item by itself later.
         app.tabBars.buttons["Items"].tap()
@@ -128,6 +117,98 @@ final class FlowTests: XCTestCase {
         XCUIDevice.shared.press(.home)
         sleep(2)
         shot("10-home-screen")
+    }
+
+    /// The capture and AI options, including no AI at all.
+    @MainActor
+    func testOptions() throws {
+        let app = try launch()
+        app.tabBars.buttons["Capture"].tap()
+        app.buttons["placeButton"].tap()
+        let garage = element(app, "Garage")
+        XCTAssertTrue(garage.waitForExistence(timeout: 10))
+        garage.tap()
+        XCTAssertTrue(app.buttons["shutter"].waitForExistence(timeout: 5))
+        app.tabBars.buttons["Settings"].tap()
+
+        // One photo per item, recognised only when asked.
+        flip(app, "onePhotoPerItem", on: true)
+        flip(app, "autoRecognize", on: false)
+        shot("9b-options")
+        app.tabBars.buttons["Capture"].tap()
+        app.buttons["shutter"].tap()
+        app.tabBars.buttons["Inbox"].tap()
+        XCTAssertTrue(app.buttons["recognizeAll"].waitForExistence(timeout: 10))
+        XCTAssertTrue(element(app, "Needs a name").exists)
+        shot("9c-manual")
+        app.buttons["recognizeAll"].tap()
+        XCTAssertTrue(element(app, "2 × Test hammer").waitForExistence(timeout: 15))
+        XCTAssertFalse(app.buttons["recognizeAll"].exists)
+        app.buttons["saveAll"].tap()
+        XCTAssertTrue(app.staticTexts["All done"].waitForExistence(timeout: 15))
+        app.tabBars.buttons["Settings"].tap()
+        flip(app, "autoRecognize", on: true)
+        flip(app, "onePhotoPerItem", on: false)
+
+        // No AI at all: the editor opens by itself, and an item needs no photo.
+        flip(app, "useAI", on: false)
+        XCTAssertFalse(app.switches["autoRecognize"].exists)
+        shot("9d-no-ai")
+        app.tabBars.buttons["Capture"].tap()
+        XCTAssertFalse(app.buttons["Several items"].exists)
+        app.buttons["shutter"].tap()
+        XCTAssertTrue(app.buttons["finishItem"].waitForExistence(timeout: 5))
+        app.buttons["finishItem"].tap()
+        type(app, "Typed lamp")
+        shot("9e-typed")
+        app.buttons["Save"].tap()
+        XCTAssertTrue(app.buttons["shutter"].waitForExistence(timeout: 5))
+        app.tabBars.buttons["Inbox"].tap()
+        app.buttons["Add without photo"].tap()
+        type(app, "Typed rope")
+        shot("9f-no-photo")
+        app.buttons["Save"].tap()
+        XCTAssertTrue(app.staticTexts["All done"].waitForExistence(timeout: 15))
+        app.tabBars.buttons["Items"].tap()
+        XCTAssertTrue(element(app, "Typed rope").waitForExistence(timeout: 10))
+        XCTAssertTrue(element(app, "Typed lamp").waitForExistence(timeout: 10))
+        app.tabBars.buttons["Settings"].tap()
+        flip(app, "useAI", on: true)
+    }
+
+    @MainActor
+    private func launch() throws -> XCUIApplication {
+        let env = ProcessInfo.processInfo.environment
+        guard let url = env["TEST_HOMEBOX_URL"], let key = env["TEST_HOMEBOX_API"], let ai = env["TEST_AI_URL"] else {
+            throw XCTSkip("Run through scripts/test.sh")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment = ["HOMEBOX_URL": url, "HOMEBOX_API": key, "ANTHROPIC_API_KEY": "test", "AI_BASE_URL": ai]
+        app.launch()
+
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let allow = springboard.buttons["Allow"]
+        if allow.waitForExistence(timeout: 4) { allow.tap() }
+        return app
+    }
+
+    /// The name field already has the keyboard.
+    @MainActor
+    private func type(_ app: XCUIApplication, _ name: String) {
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        let field = app.descendants(matching: .any)["draftName"].firstMatch
+        XCTAssertTrue(field.exists)
+        field.typeText(name)
+    }
+
+    @MainActor
+    private func flip(_ app: XCUIApplication, _ name: String, on: Bool) {
+        let toggle = app.switches[name].firstMatch
+        for _ in 0..<4 where !(toggle.exists && toggle.isHittable) { app.swipeUp() }
+        for _ in 0..<4 where !(toggle.exists && toggle.isHittable) { app.swipeDown() }
+        if toggle.value as? String != (on ? "1" : "0") { toggle.switches.firstMatch.tap() }
+        XCTAssertEqual(toggle.value as? String, on ? "1" : "0")
     }
 
     @MainActor

@@ -330,4 +330,74 @@ class StoreTest {
         assertTrue(photo.exists())
         assertEquals("{broken", folder.root.listFiles()!!.single { it.name.startsWith("state-") }.readText())
     }
+
+    @Test fun waitsToBeAskedWhenRecognitionIsManual() = test {
+        val store = makeStore(recognizes(suggestion("Drill")))
+        store.settings.autoRecognize = false
+        repeat(2) { store.addCaptured(byteArrayOf(1, 2)); store.finishCapture(false) }
+        store.resume() // coming back to the app must not start it either
+        delay(200)
+        assertEquals(listOf(Phase.Review, Phase.Review), store.state.drafts.map { it.phase })
+        store.recognize(store.unrecognizedDrafts.map { it.id })
+        wait("names") { store.state.drafts.all { it.name == "Drill" } }
+        assertEquals(2, store.state.drafts.size)
+        assertTrue(store.unrecognizedDrafts.isEmpty())
+    }
+
+    @Test fun photosTakenWithoutAKeyCanBeRecognisedLater() = test {
+        val store = makeStore()
+        store.addCaptured(byteArrayOf(1, 2)); store.finishCapture(false)
+        assertTrue(store.unrecognizedDrafts.isEmpty()) // nothing to ask yet
+        store.settings.recognizerOverride = recognizes(suggestion("Drill"))
+        assertEquals(1, store.unrecognizedDrafts.size)
+    }
+
+    @Test fun onePhotoPerItemSkipsDone() = test {
+        val store = makeStore(recognizes(suggestion("Drill")))
+        store.addCaptured(byteArrayOf(1, 2)) // still waiting for Done when the option is switched on
+        store.settings.onePhotoPerItem = true
+        store.addCaptured(byteArrayOf(1, 2))
+        store.addCaptured(byteArrayOf(1, 2), multiple = true)
+        assertEquals(1, store.state.captured.size)
+        assertEquals(listOf(1, 1), store.state.drafts.map { it.photos.size })
+        assertEquals(listOf(false, true), store.state.drafts.map { it.multiple })
+        wait("names") { store.state.drafts.all { it.name == "Drill" } }
+    }
+
+    @Test fun worksWithoutAI() = test {
+        val store = makeStore({ _, _ -> throw IOException("offline") })
+        store.sync(); store.selectPlace("p1")
+        store.addCaptured(byteArrayOf(1, 2)); store.finishCapture(false)
+        wait("offline") { store.state.drafts[0].message != null }
+        store.settings.useAI = false
+        store.resume()
+        assertEquals(Phase.Review, store.state.drafts[0].phase) // no longer waits for the AI
+        assertNull(store.state.drafts[0].message)
+        assertTrue(store.unrecognizedDrafts.isEmpty())
+
+        val empty = store.addBlankDraft()
+        store.discardBlankDrafts()
+        assertNull(store.draft(empty))
+        assertEquals(1, store.state.drafts.size) // the photo stays
+
+        val blank = store.addBlankDraft()
+        store.update(blank) { it.copy(name = "Rope") }
+        store.discardBlankDrafts()
+        store.update(store.state.drafts[0].id) { it.copy(name = "Lamp") }
+        store.save(store.state.drafts.map { it.id })
+        wait("upload") { store.state.drafts.isEmpty() }
+        assertEquals(listOf("Lamp" to "p1", "Rope" to "p1"), server.created.map { it.item.name to it.item.placeID })
+        assertNull(server.photos["i2"])
+    }
+
+    @Test fun captureOptionsAreRemembered() {
+        val prefs = MemoryPrefs()
+        val first = settings(prefs)
+        assertTrue(first.useAI && first.autoRecognize && !first.onePhotoPerItem)
+        first.useAI = false
+        first.autoRecognize = false
+        first.onePhotoPerItem = true
+        val second = settings(prefs)
+        assertTrue(!second.useAI && !second.autoRecognize && second.onePhotoPerItem)
+    }
 }

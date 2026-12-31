@@ -37,6 +37,13 @@ final class AppSettings {
     /// Upload as soon as the AI has answered, without a review step.
     var autoSave: Bool { didSet { defaults.set(autoSave, forKey: "autoSave") } }
 
+    /// Off: nothing is ever sent to an AI and the user types everything.
+    var useAI: Bool { didSet { defaults.set(useAI, forKey: "useAI") } }
+    /// Start the AI by itself when something reaches the inbox; otherwise it waits to be asked.
+    var autoRecognize: Bool { didSet { defaults.set(autoRecognize, forKey: "autoRecognize") } }
+    /// Every photo goes to the inbox as an item of its own right away, without tapping Done.
+    var onePhotoPerItem: Bool { didSet { defaults.set(onePhotoPerItem, forKey: "onePhotoPerItem") } }
+
     private var aiBaseURL: URL?
     // Test seams.
     var backendOverride: (any InventoryBackend)?
@@ -51,6 +58,9 @@ final class AppSettings {
         aiProvider = defaults.string(forKey: "aiProvider").flatMap(AIProvider.init) ?? .claude
         aiLanguage = defaults.string(forKey: "aiLanguage") ?? ""
         autoSave = defaults.bool(forKey: "autoSave")
+        useAI = defaults.object(forKey: "useAI") as? Bool ?? true
+        autoRecognize = defaults.object(forKey: "autoRecognize") as? Bool ?? true
+        onePhotoPerItem = defaults.bool(forKey: "onePhotoPerItem")
         for provider in AIProvider.allCases {
             if usesKeychain { aiKeys[provider] = Keychain.get("aiKey." + provider.rawValue) }
             // Forget a stored model that is no longer offered.
@@ -72,6 +82,7 @@ final class AppSettings {
     }
 
     var recognizer: (any ItemRecognizer)? {
+        guard useAI else { return nil }
         if let recognizerOverride { return recognizerOverride }
         guard !aiKey.trimmed.isEmpty else { return nil }
         return aiProvider.make(apiKey: aiKey.trimmed, model: aiModel, baseURL: aiBaseURL)

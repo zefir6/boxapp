@@ -186,9 +186,10 @@ final class AppStore {
 
     // MARK: Capturing
 
-    func addCaptured(_ data: Data) async throws {
+    /// Keeps a photo for the current item, or makes it an item right away if the user chose one photo per item.
+    func addCaptured(_ data: Data, multiple: Bool = false) async throws {
         let name = try await photos.add(data)
-        state.captured.append(name)
+        if settings.onePhotoPerItem { addDraft([name], multiple: multiple) } else { state.captured.append(name) }
     }
 
     func removeCaptured(_ name: String) {
@@ -196,16 +197,29 @@ final class AppStore {
         photos.delete(name)
     }
 
-    /// Turns the captured photos into a draft and hands it to the AI. The camera is free again right away.
-    func finishCapture(multiple: Bool) {
-        guard !state.captured.isEmpty else { return }
-        var draft = Draft(photos: state.captured, placeID: state.currentPlaceID, multiple: multiple)
-        if settings.recognizer == nil { draft.phase = .review }
+    /// Turns the captured photos into a draft. The camera is free again right away.
+    @discardableResult func finishCapture(multiple: Bool) -> UUID? {
+        state.captured.isEmpty ? nil : addDraft(state.captured, multiple: multiple)
+    }
+
+    /// An item without a photo, for the user to fill in.
+    func addBlankDraft() -> UUID { addDraft([], multiple: false) }
+
+    /// Drops blank items the user opened but did not fill in.
+    func discardBlankDrafts() {
+        for draft in state.drafts where draft.phase == .review && draft.isBlank { delete(draft.id) }
+    }
+
+    /// Puts a new item into the inbox and hands it to the AI, unless the user wants to start that themselves.
+    @discardableResult private func addDraft(_ photos: [String], multiple: Bool) -> UUID {
+        var draft = Draft(photos: photos, placeID: state.currentPlaceID, multiple: multiple)
+        if photos.isEmpty || settings.recognizer == nil || !settings.autoRecognize { draft.phase = .review }
         var next = state
-        next.captured = []
+        next.captured.removeAll(where: photos.contains)
         next.drafts.append(draft)
         state = next
         recognizeWaiting()
+        return draft.id
     }
 
     // MARK: Drafts
@@ -246,8 +260,13 @@ final class AppStore {
 
     // MARK: AI
 
-    func retryRecognition(_ id: UUID) {
-        update(id) { $0.phase = .recognizing; $0.message = nil }
+    /// Items the AI could still name: never sent, or it failed.
+    var unrecognizedDrafts: [Draft] {
+        settings.recognizer == nil ? [] : state.drafts.filter { $0.phase == .review && $0.name.trimmed.isEmpty && !$0.photos.isEmpty }
+    }
+
+    func recognize(_ ids: [UUID]) {
+        for id in ids { update(id) { $0.phase = .recognizing; $0.message = nil } }
         recognizeWaiting()
     }
 
@@ -255,7 +274,7 @@ final class AppStore {
     private func recognizeWaiting() {
         guard let recognizer = settings.recognizer else {
             for draft in state.drafts where draft.phase == .recognizing {
-                update(draft.id) { $0.phase = .review }
+                update(draft.id) { $0.phase = .review; $0.message = nil }
             }
             return
         }

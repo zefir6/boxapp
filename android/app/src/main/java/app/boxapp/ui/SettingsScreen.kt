@@ -35,6 +35,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import app.boxapp.ai.AIProvider
@@ -64,6 +65,9 @@ fun SettingsScreen() {
             if (store.settings.isConnected) {
                 SectionTitle("Start")
                 Dropdown("Open the app with", Tab.entries - Tab.Settings, store.settings.startTab, { it.name }) { store.settings.startTab = it }
+                SwitchRow("One photo per item", store.settings.onePhotoPerItem, "Every photo goes straight to the Inbox and you never tap Done.") {
+                    store.settings.onePhotoPerItem = it
+                }
                 SyncSection()
             }
         }
@@ -110,7 +114,8 @@ private fun ServerSection() {
 
 @Composable
 private fun AISection() {
-    val settings = LocalStore.current.settings
+    val store = LocalStore.current
+    val settings = store.settings
     val scope = rememberCoroutineScope()
     val provider = settings.aiProvider
     var checking by remember { mutableStateOf(false) }
@@ -125,6 +130,8 @@ private fun AISection() {
     }
 
     SectionTitle("AI recognition")
+    SwitchRow("Use AI", settings.useAI) { settings.useAI = it; store.resume() } // also releases items waiting for the AI
+    if (!settings.useAI) return Text("No photo is sent to an AI. You fill in the details yourself, right after each item.", wide, style = MaterialTheme.typography.bodySmall)
     Dropdown("Service", AIProvider.entries, provider, { it.title }) { settings.aiProvider = it }
     KeyField("${provider.title} API key", settings.aiKey) { settings.aiKey = it }
     Dropdown("Model", provider.models, provider.models.first { it.id == settings.aiModel }, { it.title }) { settings.aiModel = it.id }
@@ -133,12 +140,17 @@ private fun AISection() {
     OutlinedTextField(
         settings.aiLanguage, { settings.aiLanguage = it }, wide, label = { Text("Language (empty: same as categories)") }, singleLine = true,
     )
-    ListRow(
-        { Text("Save without review") }, Modifier.clickable { settings.autoSave = !settings.autoSave },
-        trailingContent = { Switch(settings.autoSave, { settings.autoSave = it }) },
-    )
-    Text(provider.privacyNote + " Without a key nothing is sent and you fill in the details yourself.", wide, style = MaterialTheme.typography.bodySmall)
+    SwitchRow("Recognise automatically", settings.autoRecognize) { settings.autoRecognize = it }
+    SwitchRow("Save without review", settings.autoSave) { settings.autoSave = it }
+    val start = if (settings.autoRecognize) " This starts as soon as an item is in the Inbox." else " This starts only when you tap Recognise in the Inbox."
+    Text(provider.privacyNote + start + " Without a key nothing is sent and you fill in the details yourself.", wide, style = MaterialTheme.typography.bodySmall)
 }
+
+@Composable
+private fun SwitchRow(title: String, on: Boolean, note: String? = null, onChange: (Boolean) -> Unit) = ListRow(
+    { Text(title) }, Modifier.clickable { onChange(!on) }.testTag(title),
+    supportingContent = note?.let { { Text(it) } }, trailingContent = { Switch(on, onChange) },
+)
 
 @Composable
 private fun SyncSection() {
